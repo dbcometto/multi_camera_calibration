@@ -2,6 +2,9 @@
 
 Context for Claude Code. Humans: start with `README.md` in this folder.
 
+**Status:** this is Vinh's idea, a work in progress shared for team review, not
+the final team method. Describe it that way (idea, progress, early results).
+
 ## What this project is
 
 Course final project, Northeastern EECE 7150 (Autonomous Field Robotics), Group 1.
