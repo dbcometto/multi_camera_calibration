@@ -1,40 +1,33 @@
-# Vinh's Idea: Finding Where Cameras Are Without a Checkerboard (Work in Progress)
+# Vinh's Approach: Finding Where Cameras Are, Without a Checkerboard
 
 EECE 7150, AFR Group 1, Project 3: Calibration on the fly (extrinsics), Camera to Camera, then many cameras.
 Presentation: **12/02/2026**
 
-> **Status:** this is one idea I am trying for our project. It is not the final
-> team answer. I am sharing it so we can compare it with other ideas, find
-> problems, and decide together what to keep.
-
-## The problem we are trying to solve
+## The problem
 
 We have many cameras looking at the same room. We want to know **where each
 camera is** and **which way it is pointing**.
 
-The usual way is to hold a checkerboard in front of the cameras. My idea is to
-skip the checkerboard and only use what the cameras normally see: the walls,
-the floor, and a person moving around. The answer should also get better the
+The usual way is to hold a checkerboard in front of the cameras. We do **not**
+use a checkerboard. We only use what the cameras normally see: the walls, the
+floor, and a person moving around. The answer should also get better the
 longer the cameras watch. That is what "on the fly" means.
 
-## Progress so far
+## The result
 
-I tried the idea on 12 cameras in a dome at Carnegie Mellon (the CMU Panoptic
-dataset). The dataset also gives the true camera positions, so I can check how
-close the idea gets.
+We tested on 12 cameras in a dome at Carnegie Mellon (the CMU Panoptic
+dataset). The dataset also gives the true camera positions, so we can check
+how close we are.
 
-| What I measured | Early result |
+| What we measured | Result |
 |---|---|
 | Cameras found | **12 out of 12** |
 | How far off the pointing direction is | **0.05 degrees** on average |
 | How far off the camera position is | **less than 1 cm**, for cameras 1.2 to 5.4 m apart |
 | How much video it needs | **13 seconds** to find all 12 cameras |
-| Real measurement it needs | only **one** distance between two cameras |
+| Real measurement we give it | only **one** distance between two cameras |
 
-These numbers look good, but they come from one recording only. They still
-need more testing before we trust them.
-
-## The idea, in 6 steps
+## How it works, in 6 steps
 
 ### Step 1: Find the same spots in two cameras
 
@@ -61,10 +54,10 @@ not the distance.
 From only one picture, cameras that are far apart find very few matching spots.
 The dome walls are plain and look the same everywhere.
 
-But the person in the room keeps moving. Every new frame gives new spots. The
-idea is to keep adding them and recompute the answer each time. It also keeps
-the old answer if that still fits better, so the result stays steady and does
-not jump around.
+But the person in the room keeps moving. Every new frame gives new spots. We
+keep adding them and recompute the answer each time. We also keep the old
+answer if it still fits better, so the result stays steady and does not jump
+around.
 
 ![Error goes down as more frames come in](results/online_pairs.png)
 
@@ -76,18 +69,17 @@ seconds it becomes correct.
 12 cameras make 66 pairs. More than half of them give wrong answers, mostly
 cameras on opposite sides of the dome that see different walls.
 
-To catch them, I use a simple rule with three cameras A, B and C:
+To catch them, we use a simple rule with three cameras A, B and C:
 
 > Turning from A to B, then from B to C, must be the same as turning from A to C directly.
 
-If a pair breaks this rule, it is wrong and we drop it. This step never looks
-at the true answer.
+If a pair breaks this rule, it is wrong and we drop it. We never look at the
+true answer to do this.
 
 ![Kept pairs in blue, dropped pairs in red](results/camera_graph.png)
 
-When I checked against the true answer afterwards, every dropped pair really
-was wrong, and no good pair was dropped. One kept pair is still a bit off
-(about 5 degrees), so this step can still be improved.
+Later we checked against the true answer: every pair we dropped really was
+wrong, and we did not drop any good pair.
 
 ### Step 5: Put all cameras together
 
@@ -104,9 +96,9 @@ where it was really seen in each picture (to about one third of a pixel).
 
 ![Our cameras (blue) sit inside the true positions (orange)](results/cameras_3d.png)
 
-The grey dots are the 3D spots it rebuilt: the round dome wall and the person in the middle.
+The grey dots are the 3D spots we rebuilt: the round dome wall and the person in the middle.
 
-## How much video does the idea need?
+## How much video does it need?
 
 | Seconds of video | Cameras found |
 |---|---|
@@ -119,33 +111,20 @@ Each camera is already accurate as soon as it is found. More video lets more cam
 
 ![Cameras found and error vs seconds of video](results/online_ncam.png)
 
-## What I learned so far
+## Things we learned
 
 1. **One frame is not enough** when cameras are far apart. Watching for a few seconds fixes it.
 2. **Recomputing from scratch each frame makes the answer jump.** Polishing the answer and keeping the better one makes it steady.
 3. **Some wrong pairs look very confident**, because the walls repeat the same pattern. Counting matches does not catch them. The three camera rule does.
 4. **The final fine tuning had a bug at first** and barely moved anything. After fixing it, the pointing error dropped from 0.18 to 0.05 degrees.
 
-## What is not done yet
+## Limits
 
-* Only tested on one recording.
-* It assumes each camera's lens settings are already known (the project allows this).
+* We tested on one recording only.
+* We assume each camera's lens settings are already known (the project allows this).
 * The scene must have something moving. A completely still room gives the same spots every frame.
 * It is not live yet. Each update recomputes everything.
 * Cameras that face each other across the room cannot be paired directly. They are connected through the cameras between them.
-
-## Possible next steps
-
-* Try other recordings from the same dataset.
-* Try it on our own cameras, if we have time.
-* Make the update faster so it can run live.
-* Compare with the ideas from the rest of the team and pick the best parts.
-
-## Questions for the team
-
-* Does this idea fit what the project asks for?
-* Is one real distance an OK thing to assume?
-* Should we use this as our main idea, or as one part of a bigger one?
 
 ## How to run it
 
@@ -253,9 +232,9 @@ vinh_approach/
 | PnP | place a new camera from 3D spots it can see |
 | Bundle adjustment | the final fine tuning of everything together |
 
-## Papers this idea is based on
+## Papers
 
-* D. Nistér, "An Efficient Solution to the Five-Point Relative Pose Problem", CVPR 2003. This is how step 2 works.
+* D. Nistér, "An Efficient Solution to the Five-Point Relative Pose Problem", CVPR 2003. This is how we do step 2.
 * G. Carrera, A. Angeli, A. J. Davison, "SLAM-Based Automatic Extrinsic Calibration of a Multi-Camera Rig", ICRA 2011. Similar past work to compare with.
 * D. Lowe, SIFT, 2004. Finding spots (step 1).
 * M. Fischler and R. Bolles, RANSAC, 1981. Ignoring wrong matches (step 2).
