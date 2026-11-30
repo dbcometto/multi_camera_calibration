@@ -3,6 +3,36 @@
 EECE 7150, AFR Group 1, Project 3: Calibration on the fly (extrinsics), Camera to Camera, then many cameras.
 Presentation: **12/02/2026**
 
+## What this project is about
+
+**Topic:** camera calibration on the fly, for the extrinsics of many cameras.
+
+* **Camera calibration** means finding out the facts about a camera that a
+  computer needs before it can measure anything from its pictures.
+* There are two kinds of facts. **Intrinsics** are about the lens (zoom, bend
+  of the glass). **Extrinsics** are about where the camera sits and which way
+  it points. This project is about the **extrinsics**.
+* **On the fly** means the calibration happens while the cameras are running
+  normally, with no special setup. It keeps getting better as more video
+  comes in.
+* **Camera to Camera, then many cameras** means we first solve it for two
+  cameras, then grow it to a whole group of cameras.
+
+**Why it matters:** robots, self driving cars, motion capture rooms and sports
+cameras all use several cameras together. To combine their views (for example
+to rebuild a scene in 3D or follow a person from every side), the computer must
+know where every camera is. If a camera gets bumped or moved, the old
+calibration is wrong. Doing it on the fly fixes this without stopping
+everything to wave a checkerboard around.
+
+**What our code does:**
+
+| | |
+|---|---|
+| **Input** | normal videos from 12 cameras, filmed at the same time, plus each camera's lens settings |
+| **Output** | where each camera is and which way it points, all in one shared 3D map |
+| **Check** | we compare our answer to the true camera positions from the dataset |
+
 ## The problem
 
 We have many cameras looking at the same room. We want to know **where each
