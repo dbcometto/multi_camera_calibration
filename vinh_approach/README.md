@@ -59,6 +59,55 @@ how close we are.
 | How much video it needs | **13 seconds** to find all 12 cameras |
 | Real measurement we give it | only **one** distance between two cameras |
 
+## Flowchart: what happens after recording
+
+```mermaid
+flowchart TD
+    A["🎥 Videos from camera A and camera B<br/>recorded at the same time"] --> B["Take 1 picture per second<br/>from each video"]
+    B --> C["Fix lens bend<br/>using the known lens settings"]
+
+    subgraph S1 ["Step 1: Find the same spots"]
+        C --> D["Find spots that stand out<br/>in each picture (SIFT)"]
+        D --> E["Pair up the same spot<br/>in camera A and camera B"]
+    end
+
+    subgraph S2 ["Step 2: Place camera B from camera A"]
+        E --> F["Try many small random groups of spots,<br/>keep the answer most spots agree with<br/>(5 point method + RANSAC)"]
+        F --> G["Polish the answer"]
+        G --> H["Result: which way B is turned<br/>and the direction to B<br/>(no distance yet)"]
+    end
+
+    subgraph S3 ["Step 3: Get better on the fly"]
+        H --> I{"New frame<br/>arrives?"}
+        I -- "yes" --> J["Add its new spots<br/>to all the old ones"]
+        J --> K["Solve again, keep the<br/>old answer if it fits better"]
+        K --> I
+    end
+
+    I -- "do this for every<br/>pair of cameras" --> L
+
+    subgraph S4 ["Step 4: Throw away wrong pairs"]
+        L["All camera pairs"] --> M["Drop pairs with<br/>too few matching spots"]
+        M --> N["Three camera rule:<br/>A to B to C must equal A to C"]
+        N --> O["Keep only pairs that<br/>agree with the rest"]
+    end
+
+    subgraph S5 ["Step 5: Put all cameras together"]
+        O --> P["Start with the best pair,<br/>give it one real distance (125 cm)"]
+        P --> Q["Find the 3D position<br/>of the matching spots"]
+        Q --> R["Add the next camera from<br/>the 3D spots it can see (PnP)"]
+        R --> S{"All cameras<br/>placed?"}
+        S -- "no" --> Q
+    end
+
+    subgraph S6 ["Step 6: Fine tune"]
+        S -- "yes" --> T["Nudge all cameras and all spots together<br/>until everything lines up<br/>(bundle adjustment)"]
+    end
+
+    T --> U["✅ Output: where every camera is<br/>and which way it points"]
+    U --> V["Compare with the true positions<br/>from the dataset"]
+```
+
 ## How it works, in 6 steps
 
 ### Step 1: Find the same spots in two cameras
