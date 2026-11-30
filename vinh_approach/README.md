@@ -3,6 +3,8 @@
 EECE 7150, AFR Group 1, Project 3: Calibration on the fly (extrinsics), Camera to Camera, then many cameras.
 Presentation: **12/02/2026**
 
+> **In short:** this project finds where 12 cameras are and which way they point by matching spots in their normal video, with no checkerboard, and the answer gets more accurate as more video comes in.
+
 ## What this project is about
 
 **Topic:** camera calibration on the fly, for the extrinsics of many cameras.
