@@ -59,6 +59,12 @@ how close we are.
 | How much video it needs | **13 seconds** to find all 12 cameras |
 | Real measurement we give it | only **one** distance between two cameras |
 
+## Pipeline structure
+
+![Pipeline structure](results/pipeline_structure.png)
+
+Make this picture again with `python3 scripts/make_pipeline_figure.py`.
+
 ## Flowchart: what happens after recording
 
 ```mermaid
@@ -291,6 +297,7 @@ vinh_approach/
 │   └── make_figures.py       pictures for the slides
 │
 └── results/             📊 WHAT you show
+    ├── pipeline_structure.png  pipeline picture for the slides
     ├── online_pairs.png        on the fly, two cameras
     ├── online_ncam.png         on the fly, all 12 cameras
     ├── camera_graph.png        kept pairs and dropped pairs
