@@ -1,4 +1,0 @@
-data/*
-!data/README.md
-papers/*.pdf
-__pycache__/
