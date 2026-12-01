@@ -294,7 +294,8 @@ vinh_approach/
 │   ├── run_two_view.py       small demo: two cameras, one frame
 │   ├── run_pipeline.py       full 12 camera calibration
 │   ├── run_online.py         "on the fly" experiments
-│   └── make_figures.py       pictures for the slides
+│   ├── make_figures.py       pictures for the slides
+│   └── make_pipeline_figure.py  pipeline structure picture
 │
 └── results/             📊 WHAT you show
     ├── pipeline_structure.png  pipeline picture for the slides
