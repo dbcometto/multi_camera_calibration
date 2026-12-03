@@ -41,7 +41,7 @@ Injected offsets (local_time = true_time + s), window 1.00-11.01 s local time:
   00_28  s= -166.8 ms  start=  +5  file frames 35-334
   00_29  s= +567.2 ms  start= -17  file frames 13-312
 
-Decoding windows for the motion signal...
+Decoding windows for the motion signal (cached in temporal/cache)...
   blank filler frames in the window: {'00_04': 6, '00_07': 5}
   saved c:\workspace\multi_camera_calibration\temporal\results\check_data.png
 
@@ -50,5 +50,5 @@ Undistortion (points only):
   00_01  principal point moves 0.0000 px, corners move 173.2-183.0 px
   00_02  principal point moves 0.0000 px, corners move 174.0-179.9 px
 
-Done in 32 s
+Done in 1 s
   report saved to c:\workspace\multi_camera_calibration\temporal\results\check_data.txt

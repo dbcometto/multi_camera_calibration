@@ -52,6 +52,11 @@ MIN_OVERLAP = 10                # frames of i a consistent pair must pass at (1/
 FRAME_STRIDE = 1                # frames of i between evaluated frames
 
 
+#----------# PEAKS #----------#
+
+PEAK_EXCLUSION = 3              # frames; a local peak this close to a stronger one is not a candidate
+
+
 #----------# STORAGE #----------#
 
 ASSOCIATION_CACHE_DIR = os.path.join(CACHE_DIR, "associations")
@@ -102,10 +107,32 @@ class PairOffset:
         return self.peak_frames / self.fps
 
     @property
+    def normalized_votes(self) -> np.ndarray:
+        """(D,) votes over their mean (1 = the pair's average level); NaN if no track voted."""
+        mean = float(np.mean(self.votes))
+        return self.votes / mean if mean > 0 else np.full(len(self.votes), np.nan)
+
+    @property
     def strength(self) -> float:
         """Peak votes over the mean votes: 1 is flat, large is a clear peak."""
-        mean = float(np.mean(self.votes))
-        return float(np.max(self.votes)) / mean if mean > 0 else np.nan
+        return float(np.max(self.normalized_votes))
+
+    def candidate_peaks(self, exclusion: int = PEAK_EXCLUSION) -> tuple[np.ndarray, np.ndarray]:
+        """Local maxima of the votes, strongest first -> (offsets in frames, strengths as for `strength`).
+
+        A local maximum within `exclusion` frames of a stronger one is dropped (the peak's own
+        bumps). Rank 0 is peak_frames.
+        """
+        # NOTE: > on the left and >= on the right, so a flat top counts once, at its first offset (as argmax)
+        padded = np.concatenate(([-np.inf], self.votes, [-np.inf]))
+        is_peak = (padded[1:-1] > padded[:-2]) & (padded[1:-1] >= padded[2:])
+        peaks = np.flatnonzero(is_peak)
+        kept = []
+        for index in peaks[np.argsort(-self.votes[peaks], kind="stable")]:
+            if all(abs(self.offsets[index] - self.offsets[other]) > exclusion for other in kept):
+                kept.append(index)
+        kept = np.array(kept, dtype=int)
+        return self.offsets[kept].astype(int), self.normalized_votes[kept]
 
 
 @dataclass

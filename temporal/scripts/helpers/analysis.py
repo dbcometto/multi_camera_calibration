@@ -1,11 +1,14 @@
 """Computations behind the check scripts' reports and figures (no printing, no plotting)."""
+import hashlib
+import itertools
+import json
 import os
 
 import cv2
 import numpy as np
 from tqdm import tqdm
 
-from temporal.timing_pipeline.step0_data.loader import MS_PER_S, is_blank, iter_frames
+from temporal.timing_pipeline.step0_data.loader import CACHE_DIR, MS_PER_S, is_blank, iter_frames
 from temporal.timing_pipeline.step1_tracks.tracker import Tracks
 from temporal.timing_pipeline.step2_splines.splines import MIN_SPLINE_SAMPLES, Splines, fit_track, spline_rms
 from temporal.timing_pipeline.step3_association.association import PairOffset
@@ -18,6 +21,9 @@ from temporal.timing_pipeline.step3_association.association import PairOffset
 #----------# DATA #----------#
 
 MOTION_SCALE = 0.25         # image scale before frame differencing (speed, and less noise)
+MOTION_CACHE_DIR = os.path.join(CACHE_DIR, "motion")
+MOTION_CACHE_NAME = "{seq}_{cam}_{key_hash}.npz"    # in MOTION_CACHE_DIR
+KEY_HASH_LENGTH = 10        # hex characters of the key's hash in the file name
 
 
 #----------# TRACKS #----------#
@@ -31,11 +37,6 @@ TRAIL_FRAMES = 30           # frames of history drawn behind each live track
 HOLDOUT_EVERY = 4           # hide one sample in this many for the held-out test
 HOLDOUT_PHASE = HOLDOUT_EVERY // 2  # which one, so the first sample always stays
 EXAMPLE_DURATION = 1.0      # s of each example track shown
-
-
-#----------# ASSOCIATION #----------#
-
-PEAK_EXCLUSION = 3          # frames each side of the peak left out when looking for the runner-up
 
 
 
@@ -75,6 +76,23 @@ def motion_energy(path: str, window: dict[str, int],
 
     # The first frame has nothing to compare with
     return np.array(times[1:]), np.array(energy[1:]), n_blank
+
+
+def cached_motion_energy(seq: str, cam: str, path: str, window: dict[str, int],
+                         scale: float = MOTION_SCALE) -> tuple[np.ndarray, np.ndarray, int]:
+    """motion_energy, reused from MOTION_CACHE_DIR when the window and scale match (decoding takes ~3 s per camera)."""
+    # NOTE: the code itself is not in the key: clear the cache after changing motion_energy
+    key = json.dumps(dict(video=os.path.basename(path), window=window, scale=scale), sort_keys=True)
+    key_hash = hashlib.sha1(key.encode()).hexdigest()[:KEY_HASH_LENGTH]
+    cache_path = os.path.join(MOTION_CACHE_DIR, MOTION_CACHE_NAME.format(seq=seq, cam=cam, key_hash=key_hash))
+    if os.path.exists(cache_path):
+        with np.load(cache_path) as stored:
+            if str(stored["key"]) == key:
+                return stored["times"], stored["energy"], int(stored["n_blank"])
+    times, energy, n_blank = motion_energy(path, window, scale)
+    os.makedirs(MOTION_CACHE_DIR, exist_ok=True)
+    np.savez_compressed(cache_path, key=key, times=times, energy=energy, n_blank=n_blank)
+    return times, energy, n_blank
 
 
 
@@ -189,23 +207,51 @@ def pair_offset_frames(injected: dict, cam_i: str, cam_j: str) -> int:
     return int(round(pair_offset(injected, cam_i, cam_j) * injected["fps"]))
 
 
-def runner_up(result: PairOffset, exclusion: int = PEAK_EXCLUSION) -> tuple[int, float]:
-    """Strongest offset more than `exclusion` frames from the peak -> (offset in frames, its votes / the peak's).
+def runner_up(result: PairOffset) -> tuple[int, float]:
+    """Second candidate peak -> (offset in frames, its votes / the peak's); (0, NaN) if there is none.
 
-    A ratio near 1 means a second peak: periodic motion (a walking stride) or accidental passes.
+    A ratio near 1 means a second peak: periodic motion (a walking stride), accidental passes,
+    or the true offset narrowly beaten.
     """
-    far = np.flatnonzero(np.abs(result.offsets - result.peak_frames) > exclusion)
-    peak_votes = float(np.max(result.votes))
-    if len(far) == 0 or peak_votes == 0:
+    offsets, strengths = result.candidate_peaks()
+    if len(offsets) < 2 or not strengths[0] > 0:
         return 0, np.nan
-    best = far[np.argmax(result.votes[far])]
-    return int(result.offsets[best]), float(result.votes[best]) / peak_votes
+    return int(offsets[1]), float(strengths[1] / strengths[0])
 
 
 def grid_test_pairs(pairs: list[tuple[str, str]], injected: dict, n_pairs: int) -> list[tuple[str, str]]:
     """The first n_pairs pairs whose injected offset is an odd number of frames (so between even grid points)."""
     odd = [(cam_i, cam_j) for cam_i, cam_j in pairs if pair_offset_frames(injected, cam_i, cam_j) % 2 == 1]
     return odd[:n_pairs]
+
+
+
+
+
+
+
+#========================================#
+# OFFSETS
+#========================================#
+
+def true_offsets_frames(injected: dict, cams: list[str]) -> dict[str, float]:
+    """Injected offset of each camera relative to the first (frames), as Step 4 solves it."""
+    return {cam: float(pair_offset_frames(injected, cams[0], cam)) for cam in cams}
+
+
+def triangle_closures(results: dict[tuple[str, str], PairOffset]) -> dict[tuple[str, str, str], int]:
+    """Top-peak loop error d_ab + d_bc - d_ac (frames) of every camera triangle with all three pairs scanned.
+
+    0 = the three peaks agree. A diagnostic only: Step 4 does not use it.
+    """
+    cams = list(dict.fromkeys(cam for pair in results for cam in pair))     # the run's order
+    peaks = {pair: result.peak_frames for pair, result in results.items()}
+    peaks.update({(cam_j, cam_i): -peak for (cam_i, cam_j), peak in list(peaks.items())})
+    closures = {}
+    for cam_a, cam_b, cam_c in itertools.combinations(cams, 3):
+        if all(pair in peaks for pair in ((cam_a, cam_b), (cam_b, cam_c), (cam_a, cam_c))):
+            closures[(cam_a, cam_b, cam_c)] = peaks[(cam_a, cam_b)] + peaks[(cam_b, cam_c)] - peaks[(cam_a, cam_c)]
+    return closures
 
 
 

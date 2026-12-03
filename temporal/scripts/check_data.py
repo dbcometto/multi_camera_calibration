@@ -22,7 +22,7 @@ from tqdm import tqdm
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", ".."))
 
-from temporal.scripts.helpers.analysis import motion_energy  # noqa: E402
+from temporal.scripts.helpers.analysis import cached_motion_energy  # noqa: E402
 from temporal.scripts.helpers.figures import plot_alignment  # noqa: E402
 from temporal.scripts.helpers.reports import report_blanks, report_undistortion  # noqa: E402
 from temporal.scripts.helpers.run_config import (  # noqa: E402
@@ -69,9 +69,9 @@ def run(args: argparse.Namespace) -> None:
     run_start = time.time()
     setup = setup_run(args)
 
-    # Motion signal and figure
-    print("\nDecoding windows for the motion signal...")
-    signals = {cam: motion_energy(setup.paths[cam], setup.windows[cam])
+    # Motion signal (cached) and figure
+    print("\nDecoding windows for the motion signal (cached in temporal/cache)...")
+    signals = {cam: cached_motion_energy(args.seq, cam, setup.paths[cam], setup.windows[cam])
                for cam in tqdm(args.cams, desc="Decoding windows", unit=" cam", leave=False)}
     report_blanks(signals)
     plot_alignment(signals, setup.injected, os.path.join(RESULTS_DIR, FIGURE_NAME))

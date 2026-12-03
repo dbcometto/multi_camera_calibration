@@ -2,6 +2,26 @@
 *Written by Claude*
 
 
+## 13 - 2026-12-03: Step 4 coordinate ascent and figures
+- Coordinate ascent after RANSAC, on the same score: each camera moves to its best offset on the pair grid (+/-60 frames, no new setting), others held, until none moves. Covers a camera whose every top peak is wrong, which no tree of top peaks places. `camera_scores` scores only the moved camera's pairs (the rest are constant); shared with the score-slice figure.
+- Results unchanged on 6 and 12 cameras (the ascent moves nothing); hard case (00_02 without its two good pairs) 7.6 -> 1.5 frames off. Same answer for 50 seeds.
+- Six figures from `check_offsets.py` (interviewed): curves centred on the solution, score slices, camera errors, pair matrix (Step 3 error above the diagonal, Step 4 status below), recording spans in true time, motion traces with a third column corrected by the estimate.
+- Curve grids (Steps 3 and 4) now share one scale (votes / mean), 6 columns, labels on the outer panels only, ticks clear of the grid ends.
+- Motion signal cached (`cache/motion/`, key = window + scale): check_data 33 s -> 1 s on repeat.
+
+
+## 12 - 2026-12-03: Step 4: camera offsets from the vote curves
+- Plain or reweighted least squares rejected: 2 of 00_02's 4 pairs are bad, so a fit started from plain least squares (00_02 at -21 vs -14) can settle on the near outlier. A triangle filter needs triangles and gives no offsets; kept only as a report diagnostic.
+- RANSAC over random spanning trees of top peaks; each tree scored by the summed normalized votes (votes / mean) of every pair at the offsets it implies, not by inlier counts: in both bad pairs the truth was a lower peak (00_02-00_13: +28 at 98%). Replaces a planned retry-the-next-peak loop: one objective, no join rule.
+- Refit: each pair's candidate peak (local maxima, `PEAK_EXCLUSION` apart, now in `association.py`) nearest the best tree, within 2 frames, weighted by its strength; else rejected. Unjoined cameras are NaN.
+- `runner_up` now = the second candidate peak, so the peak's shoulder no longer counts (was the "widen `PEAK_EXCLUSION`" item).
+- Scan subset (`SCAN_CAMS`, duration, stride) and `scan_run` moved to `run_config`, shared by `check_associations.py` and `check_offsets.py`.
+- 6 cameras: every camera within 0.59 frames (19.6 ms), RMS 0.37; plain least squares 7.3 frames worst. All 14 pairs kept, the two bad ones at their 2nd and 3rd peaks. Same for 50 seeds, even at 20 trees.
+- 12 cameras (41 pairs, 224 s cold scan): every camera within 0.57 frames (19.0 ms), RMS 0.28; plain 18 frames worst. All 41 kept, 5 at a lower peak (4 of them were top peaks at the +60 edge), all near the truth.
+- Triangle check would have hurt: 00_01-00_13 has a correct top peak but closes 0 of 3 triangles (its partners' peaks are wrong).
+- Limit: with 00_02's two good pairs removed, no tree proposes its true offset (7.6 frames off); fixed in #13.
+
+
 ## 11 - 2026-12-03: SIFT removed, Step 3 hands over curves
 - SIFT code, scripts, helpers, caches (`descriptors/`, `tuning/`) and results deleted; recoverable from git. Notes #7-8 keep what was learned.
 - Step 3 is a rough first guess; Step 4 resolves the ambiguity. `PairOffset` now holds only the vote curve; `associations_at(delta)` gives the consistent pairs at any offset (the scan's per-offset step, shared via `_prepare_pair` / `_consistent_pairs`), to call at Step 4's solved offsets rather than at each pair's own peak.

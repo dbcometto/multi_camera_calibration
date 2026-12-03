@@ -1,9 +1,9 @@
 """Check Step 3: each camera pair's time offset and track associations, from epipolar geometry alone.
 
 1. Load, inject offsets and track every camera, as check_tracks.py (tracks come from its cache).
-2. Scan every pair of CHECK_CAMS within the angle cap over CHECK_DURATION, starting the largest
-   tested offset into the window (scan_frames), cached per pair: votes at every tested offset
-   and the peak; then the associations at each peak (associations_at).
+2. Scan every pair of SCAN_CAMS within the angle cap over SCAN_DURATION (run_config.scan_run),
+   starting the largest tested offset into the window (scan_frames), cached per pair: votes at
+   every tested offset and the peak; then the associations at each peak (associations_at).
 3. Report each pair's peak against the injected offset (truth used for evaluation only),
    with the peak's strength, the runner-up and the moving-track counts.
 4. Grid mismatch test: a few pairs whose true offset is an odd number of frames, scanned on
@@ -32,22 +32,18 @@ from temporal.scripts.helpers.analysis import grid_test_pairs  # noqa: E402
 from temporal.scripts.helpers.figures import plot_vote_curves  # noqa: E402
 from temporal.scripts.helpers.reports import report_grid_test, report_scan  # noqa: E402
 from temporal.scripts.helpers.run_config import (  # noqa: E402
-    RESULTS_DIR, RunSetup, add_track_arguments, report_to_file, track_run)
+    RESULTS_DIR, SCAN_CAMS, RunSetup, add_scan_arguments, report_to_file, scan_run, track_run)
 from temporal.timing_pipeline.step1_tracks.tracker import Tracks, TrackSettings  # noqa: E402
 from temporal.timing_pipeline.step3_association.association import (  # noqa: E402
-    AssociationSettings, PairOffset, associate_cameras, associations_at, cached_scan_pair, scan_frames)
-from temporal.timing_pipeline.step3_association.geometry import MAX_PAIR_ANGLE, fundamental_matrix  # noqa: E402
+    AssociationSettings, PairOffset, associations_at, cached_scan_pair)
+from temporal.timing_pipeline.step3_association.geometry import fundamental_matrix  # noqa: E402
 
 
 #========================================#
 # CONFIG
 #========================================#
 
-# NOTE: the reference camera, offsets and window come from run_config, as in every script
-CHECK_CAMS = ["00_00", "00_02", "00_13", "00_21", "00_24", "00_29"]    # 14 pairs within 90 deg, 21-87 deg apart
-CHECK_DURATION = 10.0           # s from the window start
-CHECK_FRAME_STRIDE = 2          # frames of i between evaluated frames; ~17 s per pair (30 s at 1) on a 4-core laptop
-                                # NOTE: on 00_00-00_24, stride 1 found the true offset and stride 2 was 1 frame off
+# NOTE: the reference camera, offsets, window and scanned cameras come from run_config, as in every script
 N_GRID_TEST_PAIRS = 3           # pairs with an odd true offset, scanned again on even offsets only
 GRID_TEST_STEP = 2              # frames; puts an odd truth a full frame from the nearest grid point
 CURVES_FIGURE_NAME = "check_associations_curves.png"
@@ -66,11 +62,7 @@ REPORT_NAME = "check_associations.txt"      # copy of everything printed
 def parse_args() -> argparse.Namespace:
     """Command-line options; every default comes from run_config, the tracker or the association."""
     parser = argparse.ArgumentParser()
-    add_track_arguments(parser)
-    parser.add_argument("--all-pairs", action="store_true",
-                        help=f"scan every pair, not only those within {MAX_PAIR_ANGLE:g} deg")
-    parser.add_argument("--no-association-cache", action="store_true",
-                        help="scan again and overwrite the association cache")
+    add_scan_arguments(parser)
     return parser.parse_args()
 
 
@@ -88,22 +80,9 @@ def run(args: argparse.Namespace) -> None:
     run_start = time.time()
     setup, track_settings, tracks = track_run(args)
 
-    # Subset: CHECK_CAMS over CHECK_DURATION, starting the largest offset into the window (the
-    # window starts at the same local frame for every camera)
-    settings = AssociationSettings(frame_stride=CHECK_FRAME_STRIDE)
-    cams = [cam for cam in args.cams if cam in CHECK_CAMS]         # the run's order, reference first
-    frames = scan_frames(setup.windows[cams[0]], args.max_offset, setup.fps, settings,
-                         int(round(CHECK_DURATION * setup.fps)))
-    print(f"\nSubset: {len(cams)} cameras, {len(frames) / setup.fps:g} s ({len(frames)} frames) from local "
-          f"frame {frames.start} ({frames.start - setup.windows[cams[0]]['skip']} frames into the window)")
-
-    # Scan every pair
-    step_start = time.time()
-    results, from_cache = associate_cameras(
-        args.seq, setup.cameras, {cam: tracks[cam] for cam in cams}, setup.windows, frames, args.max_offset,
-        track_settings, None if args.all_pairs else MAX_PAIR_ANGLE, settings,
-        use_cache=not args.no_association_cache)
-    print(f"\nScanned {len(results)} camera pairs in {time.time() - step_start:.0f} s")
+    # Scan every pair of the subset
+    cams = [cam for cam in args.cams if cam in SCAN_CAMS]          # the run's order, reference first
+    frames, settings, results, from_cache = scan_run(args, setup, track_settings, tracks, cams)
 
     # Associations at each pair's own peak (Step 4 calls the same at its solved offsets)
     n_associations = {}
