@@ -2,6 +2,13 @@
 *Written by Claude*
 
 
+## 14 - 2026-12-03: Design and results documents
+- `design.md`: the high-level choices with their reasons and rejected alternatives, and a mermaid flowgraph of Steps 0-6 (data, caches and checks).
+- `results.md`: a plain-language overview for a new reader: the method in four steps, results table, five key figures (12 cameras), status, next steps, how to run.
+- `README.md` and `temporal_notes.md` (human-owned) left unchanged; their outdated lines listed for the user.
+- Spec: Step 3 status at 12 cameras (24 of 41 exact, 36 within 1 frame).
+
+
 ## 13 - 2026-12-03: Step 4 coordinate ascent and figures
 - Coordinate ascent after RANSAC, on the same score: each camera moves to its best offset on the pair grid (+/-60 frames, no new setting), others held, until none moves. Covers a camera whose every top peak is wrong, which no tree of top peaks places. `camera_scores` scores only the moved camera's pairs (the rest are constant); shared with the score-slice figure.
 - Results unchanged on 6 and 12 cameras (the ascent moves nothing); hard case (00_02 without its two good pairs) 7.6 -> 1.5 frames off. Same answer for 50 seeds.

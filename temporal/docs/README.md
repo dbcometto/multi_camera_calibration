@@ -1,5 +1,6 @@
 # Temporal Pipeline Description
 *For human use only*
+**Not up to date**
 
 The idea is to fit 2D splines to feature tracks in each camera feed, and compare them across cameras to calculate the timing offset.
 

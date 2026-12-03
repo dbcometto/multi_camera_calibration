@@ -39,7 +39,7 @@ temporal/
       figures.py               figures and their constants
   cache/                     gitignored: probes.json, tracks/<seq>_<cam>.npz, associations/ (per pair and settings), motion/ (per camera and window)
   results/                   figures and printed reports (.txt)
-  docs/                      spec, notes, roadmap, style, process
+  docs/                      spec, design (choices + flowgraph), results (plain-language overview), notes, roadmap, style, process
 ```
 
 
@@ -113,7 +113,7 @@ A rough first guess, from epipolar geometry only: per camera pair, every whole-f
 - Votes: each moving track of i spreads one vote over the offsets where it has a consistent partner. Peak = rough pair offset; strength = peak / mean votes.
 - Track samples are compared directly (whole frames); splines are not used yet.
 - Check (`check_associations.py`): `SCAN_CAMS` (6 cameras, 14 pairs), `SCAN_DURATION` (10 s), `SCAN_FRAME_STRIDE` (2) from `run_config` (~2 min cold): peak vs truth, strength, runner-up (second candidate peak), moving tracks, associations at the peak; grid mismatch test (odd true offsets on an even grid); vote-curve figure (normalized votes, 6-column grid on one shared scale, the same layout as Step 4's).
-- Status: 9/14 pairs exact, 12/14 within 1 frame. Camera 00_02's pairs are weak and can be wrong (00_02-00_13 peaks at +60 vs +27).
+- Status: 9/14 pairs exact, 12/14 within 1 frame. Camera 00_02's pairs are weak and can be wrong (00_02-00_13 peaks at +60 vs +27). At 12 cameras (41 pairs): 24 exact, 36 within 1 frame; the 5 wrong peaks (+7 to +57 frames off) all involve 00_13 or 00_21 as j, 4 of them at the +60 grid edge.
 
 
 ## Step 4: Camera offsets (`offsets.py`)
