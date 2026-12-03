@@ -315,6 +315,8 @@ def _draw_start_frame(rng: np.random.Generator, std: float, fps: float, max_offs
     """One random start frame: s ~ Normal(0, std) s, drawn again until |s| <= max_offset."""
     # TODO: offsets are rounded to whole frames because we inject them by
     # skipping frames. Sub-frame offsets would need interpolation between frames.
+    # NOTE: CONFLICTS with docs/roadmap.md (open items), which plans a fractional clock label
+    # (t = k / fps + phase) instead of interpolation; settle before implementing sub-frame offsets
     k = None
     while k is None or abs(k) > max_offset * fps:
         s = rng.normal(0.0, std)        # s

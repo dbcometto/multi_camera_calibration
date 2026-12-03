@@ -19,3 +19,4 @@ This document defines the operating process.
 - I will handle all git operations -- never ask to commit or push, never use git tools, and never add or commit files
 - Be prepared to defend why the implementation is done the way it is -- keep it simple, easy to understand, but effective
 - Prioritize short summaries in `notes.md`, and keep `spec.md` as concise as possible
+- Let me run long-running scripts so I get to watch the TQDM bars

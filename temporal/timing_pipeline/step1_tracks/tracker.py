@@ -136,16 +136,16 @@ class Tracks:
 
 #----------# RESOLUTION #----------#
 
-def _to_tracking_res(gray: np.ndarray, downscale: int) -> np.ndarray:
-    """Shrink a frame by the integer downscale (INTER_AREA averages whole pixel blocks)."""
+def shrink_frame(gray: np.ndarray, downscale: int) -> np.ndarray:
+    """Shrink a frame by the integer downscale (INTER_AREA averages whole pixel blocks); also used by Step 3."""
     if downscale == 1:
         return gray
     return cv2.resize(gray, None, fx=1.0 / downscale, fy=1.0 / downscale,
                       interpolation=cv2.INTER_AREA)
 
 
-def _to_full_res(points: np.ndarray, downscale: int) -> np.ndarray:
-    """Tracking-res px (N, 2) -> full-res px (N, 2), aligning pixel centres."""
+def to_full_res(points: np.ndarray, downscale: int) -> np.ndarray:
+    """Shrunk-frame px (N, 2) -> full-res px (N, 2), aligning pixel centres; also used by Step 3."""
     # NOTE: small pixel i covers full pixels i*D .. i*D + D - 1, whose centre is (i + 0.5)*D - 0.5
     return (points + 0.5) * downscale - 0.5
 
@@ -242,7 +242,7 @@ def track_camera(path: str, camera: Camera, window: dict[str, int], fps: float,
                 good_since_detect = settings.detect_every
         else:
             blank_run = 0
-            current = _to_tracking_res(gray, settings.downscale)
+            current = shrink_frame(gray, settings.downscale)
 
             # Move the live tracks, ending the ones that fail
             if previous is not None and len(live_ids) > 0:
@@ -268,7 +268,7 @@ def track_camera(path: str, camera: Camera, window: dict[str, int], fps: float,
 
     # Flat columns sorted by (track_id, k), without the too-short tracks
     track_id, k = np.concatenate(rows_id), np.concatenate(rows_k)
-    xy = _to_full_res(np.concatenate(rows_xy).astype(np.float64), settings.downscale)  # px (full res)
+    xy = to_full_res(np.concatenate(rows_xy).astype(np.float64), settings.downscale)  # px (full res)
     order = np.lexsort((k, track_id))
     track_id, k, xy = track_id[order], k[order], xy[order]
     keep = _keep_long_tracks(track_id, settings.min_track_length)
@@ -340,8 +340,8 @@ def cached_tracks(seq: str, path: str, camera: Camera, window: dict[str, int], f
 # ALL CAMERAS
 #========================================#
 
-def _init_worker() -> None:
-    """Limit OpenCV's own threads in each worker process."""
+def init_worker() -> None:
+    """Limit OpenCV's own threads in each worker process (also used by Step 3's pool)."""
     # NOTE: with OpenCV's default (one thread per core) in every worker, 8 workers ran
     # ~4x slower than one OpenCV thread each (measured)
     cv2.setNumThreads(WORKER_CV_THREADS)
@@ -362,7 +362,7 @@ def track_cameras(seq: str, paths: dict[str, str], cameras: dict[str, Camera],
     """
     cams = list(paths)
     n_workers = min(len(cams), os.cpu_count() or 1)
-    with ProcessPoolExecutor(max_workers=n_workers, initializer=_init_worker) as pool:
+    with ProcessPoolExecutor(max_workers=n_workers, initializer=init_worker) as pool:
         futures = [pool.submit(cached_tracks, seq, paths[cam], cameras[cam], windows[cam], fps,
                                settings, use_cache, progress_position=index + 1)
                    for index, cam in enumerate(cams)]
