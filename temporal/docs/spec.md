@@ -23,8 +23,7 @@ temporal/
     step2_splines/splines.py least-squares cubic B-spline per track, vectorised evaluation
     step3_association/
       geometry.py            camera pairs, F, epipolar distances, moving tracks
-      association.py         per camera pair: offset scan, votes, peak, associations; scan cache
-    _archive_step3_sift/     frozen appearance-only Step 3 (SIFT), to delete if not needed
+      association.py         per camera pair: offset scan (votes, peak); associations at any offset; scan cache
     plots.py                 figure style (independent of pipeline/)
   scripts/
     check_data.py            load checks + offset alignment figure
@@ -36,7 +35,6 @@ temporal/
       analysis.py              computations (motion signal, track summaries, held-out test, peak checks)
       reports.py               printouts
       figures.py               figures and their constants
-    _archive_step3_sift/     frozen SIFT check and tuning scripts with their helpers
   cache/                     gitignored: probes.json, tracks/<seq>_<cam>.npz, associations/ (per pair and settings)
   results/                   figures and printed reports (.txt)
   docs/                      spec, notes, roadmap, style, process
@@ -92,8 +90,8 @@ Offset injection: camera c's local frame 0 is file frame `start_c`, so local fra
 - Stored as one cubic per interval (Taylor coefficients at its start); the interval holding `t` is `floor((t - t_first) / interval)`, then Horner.
 
 
-## Step 3: Association and pair offsets (`geometry.py`, `association.py`)
-Epipolar geometry only: per camera pair, an exhaustive 1-D search (RANSAC with one unknown) for the pair offset `delta = s_j - s_i` (frames; local frame k in i is k + delta in j).
+## Step 3: Pair offsets and associations (`geometry.py`, `association.py`)
+A rough first guess, from epipolar geometry only: per camera pair, every whole-frame pair offset `delta = s_j - s_i` is tried (local frame k in i is k + delta in j), and tracks vote for the offsets where they fit.
 
 | Function / class | Returns / does |
 |---|---|
@@ -101,22 +99,29 @@ Epipolar geometry only: per camera pair, an exhaustive 1-D search (RANSAC with o
 | `fundamental_matrix`, `epipolar_distance`, `epipolar_distance_table` | F for undistorted px (`x_j^T F x_i = 0`); symmetric point-to-line distance (px), paired or all-against-all |
 | `moving_track_ids(tracks, min_motion)` | tracks whose bounding-box diagonal is >= `MIN_MOTION` (10 px) |
 | `AssociationSettings` | every scan setting (defaults = CONFIG); with the windows, frames, max offset and `TrackSettings`, the cache key |
-| `scan_pair(tracks_i, tracks_j, fundamental, frames, max_offset, settings)` | `PairOffset(offsets, votes, n_moving_i, n_moving_j, track_i, track_j, passes, overlap)`; properties `peak_frames`, `peak` (s), `strength` |
+| `scan_frames(window, max_offset, fps, settings, n_frames)` | i's frames to scan: `offset_reach` inside the window, so j has frames at every tested offset |
+| `scan_pair(tracks_i, tracks_j, fundamental, frames, max_offset, settings)` | `PairOffset(offsets, votes, n_moving_i, n_moving_j)`; properties `peak_frames`, `peak` (s), `strength` |
+| `associations_at(tracks_i, tracks_j, fundamental, frames, max_offset, delta, settings)` | `PairAssociations(delta, track_i, track_j, passes, overlap)`: pairs consistent at one offset (~0.3 s) |
 | `cached_scan_pair(...)` | `(PairOffset, from_cache)`; `cache/associations/<seq>_<cam_i>_<cam_j>_<key hash>.npz`, one file per settings |
 | `associate_cameras(seq, cameras, tracks, windows, frames, max_offset, track_settings, max_pair_angle, settings, use_cache)` | `({pair: PairOffset}, {pair: from_cache})` over the cameras in `tracks` |
 
-- Grid: multiples of `GRID_STEP` (1 frame) within `offset_reach` = `PAIR_OFFSET_SPAN * max_offset` (60 frames: 121 offsets). Camera i is scanned over `frames` (every `FRAME_STRIDE`-th), camera j within the reach of them; moving tracks only, on both sides.
-- `scan_frames(window, max_offset, fps, settings, n_frames)`: i's frames start and end `offset_reach` inside the track window, so j has frames at every tested offset (from the window start, chance votes grew with the offset).
-- Pass: symmetric epipolar distance under `EPIPOLAR_TOLERANCE` (4 px) + j's speed x `GRID_STEP` / 2 (`SPEED_ALLOWANCE`; a real offset falls between grid points). Consistent at delta: passes at >= `MIN_OVERLAP` (10) frames and at half the frames both tracks span (median under tolerance).
-- Votes: each moving track of i spreads one vote over the offsets where it has a consistent partner (along-epipolar motion votes thinly). Peak = pair offset; strength = peak / mean votes; the consistent pairs at the peak are the associations (many-to-many).
-- Track samples are compared directly (whole-frame offsets); splines are not used yet.
-- Check (`check_associations.py`): 6 cameras (14 pairs), 10 s from `scan_frames`, stride 2 (~2 min cold); peak vs injected offset, strength, runner-up (strongest offset > 3 frames from the peak), moving-track counts; grid mismatch test: odd true offsets scanned on even offsets only, speed allowance on and off.
-- Status: 9/14 pairs exact, 12/14 within 1 frame; weak pairs (camera 00_02) can fail on a tilted vote floor (open item), left for Step 4 to reject.
-- The appearance-only Step 3 (SIFT, 3.9% recall against a 58-68% geometry ceiling, notes #8) is frozen in `_archive_step3_sift/`.
+- Grid: multiples of `GRID_STEP` (1 frame) within `offset_reach` = `PAIR_OFFSET_SPAN * max_offset` (60 frames: 121 offsets); moving tracks only, on both sides; every `FRAME_STRIDE`-th frame of i.
+- Pass: symmetric epipolar distance under `EPIPOLAR_TOLERANCE` (4 px) + j's speed x `GRID_STEP` / 2 (`SPEED_ALLOWANCE`). Consistent at delta: passes at >= `MIN_OVERLAP` (10) frames and at half the frames both tracks span.
+- Votes: each moving track of i spreads one vote over the offsets where it has a consistent partner. Peak = rough pair offset; strength = peak / mean votes.
+- Track samples are compared directly (whole frames); splines are not used yet.
+- Check (`check_associations.py`): 6 cameras (14 pairs), 10 s, stride 2 (~2 min cold): peak vs truth, strength, runner-up, moving tracks, associations at the peak; grid mismatch test (odd true offsets on an even grid).
+- Status: 9/14 pairs exact, 12/14 within 1 frame. Camera 00_02's pairs are weak and can be wrong (00_02-00_13 peaks at +60 vs +27).
+
+
+## Handoff to Step 4
+- Input: `{(cam_i, cam_j): PairOffset}` from `associate_cameras` (instant from the cache once `check_associations.py` has run; same subset, frames and settings needed for a cache hit). Each holds the whole vote curve (`offsets`, `votes`), not only `peak_frames` and `strength`.
+- Convention: `delta_ij = s_j - s_i` in frames (`/ fps` for s); `local_time = true_time + s`; the first camera is the reference (`s = 0`).
+- Truth, for evaluation only: `setup.injected["offset_s"]`; `pair_offset_frames(injected, cam_i, cam_j)` in `scripts/helpers/analysis.py`.
+- Expect: thin peaks (strength 2-4.4), wrong peaks on weak pairs (one at the grid edge), second bumps on some curves; the full curves may carry more than the peaks.
+- After solving: `associations_at(..., delta = round(s_j - s_i in frames))` for each pair's track pairs (Step 5 and Step 6 need them).
 
 
 ## Planned steps (see `docs/roadmap.md`)
-- Step 3 follow-ups: sub-frame refinement (splines), one-to-one choice, full window and 12 cameras
-- Step 4 (next): robust least squares for offsets from the pair peaks (`delta_ij = s_j - s_i`, `s_0 = 0`); initialises Step 6
-- Step 5: multi-view groups (union-find)
+- Step 4 (next): robust least squares for offsets from the pair results (`delta_ij = s_j - s_i`, `s_0 = 0`); initialises Step 6
+- Step 5: multi-view groups (union-find over the associations at the solved offsets)
 - Step 6: bundle adjustment of 3D splines + offsets

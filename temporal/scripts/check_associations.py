@@ -2,8 +2,8 @@
 
 1. Load, inject offsets and track every camera, as check_tracks.py (tracks come from its cache).
 2. Scan every pair of CHECK_CAMS within the angle cap over CHECK_DURATION, starting the largest
-   tested offset into the window (scan_frames), cached per pair: votes at every tested offset,
-   the peak, and the associations there.
+   tested offset into the window (scan_frames), cached per pair: votes at every tested offset
+   and the peak; then the associations at each peak (associations_at).
 3. Report each pair's peak against the injected offset (truth used for evaluation only),
    with the peak's strength, the runner-up and the moving-track counts.
 4. Grid mismatch test: a few pairs whose true offset is an odd number of frames, scanned on
@@ -22,6 +22,8 @@ import sys
 import time
 from dataclasses import replace
 
+from tqdm import tqdm
+
 # Make the repo folder importable when this file is run as a script
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", ".."))
@@ -33,7 +35,7 @@ from temporal.scripts.helpers.run_config import (  # noqa: E402
     RESULTS_DIR, RunSetup, add_track_arguments, report_to_file, track_run)
 from temporal.timing_pipeline.step1_tracks.tracker import Tracks, TrackSettings  # noqa: E402
 from temporal.timing_pipeline.step3_association.association import (  # noqa: E402
-    AssociationSettings, PairOffset, associate_cameras, cached_scan_pair, scan_frames)
+    AssociationSettings, PairOffset, associate_cameras, associations_at, cached_scan_pair, scan_frames)
 from temporal.timing_pipeline.step3_association.geometry import MAX_PAIR_ANGLE, fundamental_matrix  # noqa: E402
 
 
@@ -42,7 +44,7 @@ from temporal.timing_pipeline.step3_association.geometry import MAX_PAIR_ANGLE, 
 #========================================#
 
 # NOTE: the reference camera, offsets and window come from run_config, as in every script
-CHECK_CAMS = ["00_00", "00_02", "00_13", "00_21", "00_24", "00_29"]    # the tuning subset of notes #8: 14 pairs within 90 deg
+CHECK_CAMS = ["00_00", "00_02", "00_13", "00_21", "00_24", "00_29"]    # 14 pairs within 90 deg, 21-87 deg apart
 CHECK_DURATION = 10.0           # s from the window start
 CHECK_FRAME_STRIDE = 2          # frames of i between evaluated frames; ~17 s per pair (30 s at 1) on a 4-core laptop
                                 # NOTE: on 00_00-00_24, stride 1 found the true offset and stride 2 was 1 frame off
@@ -102,7 +104,14 @@ def run(args: argparse.Namespace) -> None:
         track_settings, None if args.all_pairs else MAX_PAIR_ANGLE, settings,
         use_cache=not args.no_association_cache)
     print(f"\nScanned {len(results)} camera pairs in {time.time() - step_start:.0f} s")
-    report_scan(results, from_cache, setup.injected, setup.cameras, settings)
+
+    # Associations at each pair's own peak (Step 4 calls the same at its solved offsets)
+    n_associations = {}
+    for cam_i, cam_j in tqdm(results, desc="Associations at the peaks", unit=" pair", leave=False):
+        n_associations[(cam_i, cam_j)] = len(associations_at(
+            tracks[cam_i], tracks[cam_j], fundamental_matrix(setup.cameras[cam_i], setup.cameras[cam_j]),
+            frames, args.max_offset, results[(cam_i, cam_j)].peak_frames, settings).track_i)
+    report_scan(results, from_cache, n_associations, setup.injected, setup.cameras, settings)
 
     # Grid mismatch test
     step_start = time.time()

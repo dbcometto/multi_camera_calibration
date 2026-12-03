@@ -1,4 +1,4 @@
-"""Step 3b: Association. Track pairs and each camera pair's time offset, from epipolar geometry alone.
+"""Step 3b: Association. Each camera pair's time offset, and track pairs at any offset, from epipolar geometry alone.
 
 For each pair of cameras viewing within MAX_PAIR_ANGLE of each other, the pair offset
 delta = s_j - s_i is the one unknown: a point seen at local frame k in i is seen at k + delta
@@ -14,10 +14,11 @@ in j. Every offset on a grid is tried (an exhaustive 1-D RANSAC):
 4. A track of i passes at delta if it has any consistent partner. Each track spreads one
    vote evenly over the offsets where it passes: one that moves across the epipolar lines
    votes sharply, one that moves along them passes almost everywhere and votes thinly.
-5. The peak of the votes is the pair offset; the consistent pairs there are the associations
+5. The peak of the votes is the pair's rough offset (a first guess: weak pairs can be wrong).
+   associations_at gives the consistent pairs at any offset, e.g. the one Step 4 solves for
    (many-to-many: several tracks on one body part can pass).
 
-Each pair's scan is cached in ASSOCIATION_CACHE_DIR.
+Each pair's scan (the votes) is cached in ASSOCIATION_CACHE_DIR.
 """
 import hashlib
 import json
@@ -81,7 +82,7 @@ class AssociationSettings:
 
 @dataclass
 class PairOffset:
-    """One camera pair's scan: the votes at every tested offset, and the associations at the peak."""
+    """One camera pair's scan: the votes at every tested offset."""
     cam_i: str
     cam_j: str
     fps: float                          # frames/s
@@ -89,10 +90,6 @@ class PairOffset:
     votes: np.ndarray                   # (D,) weighted votes (each voting track of i sums to 1)
     n_moving_i: int                     # moving tracks of i in the scanned frames
     n_moving_j: int                     # moving tracks of j in the scanned frames (with the offset margin)
-    track_i: np.ndarray                 # (A,) INDEX_DTYPE, associations at the peak: track ids in i
-    track_j: np.ndarray                 # (A,) INDEX_DTYPE, track ids in j
-    passes: np.ndarray                  # (A,) evaluated frames under the tolerance
-    overlap: np.ndarray                 # (A,) evaluated frames both tracks span
 
     @property
     def peak_frames(self) -> int:
@@ -109,6 +106,38 @@ class PairOffset:
         """Peak votes over the mean votes: 1 is flat, large is a clear peak."""
         mean = float(np.mean(self.votes))
         return float(np.max(self.votes)) / mean if mean > 0 else np.nan
+
+
+@dataclass
+class PairAssociations:
+    """Track pairs of two cameras that are consistent at one pair offset; many-to-many."""
+    cam_i: str
+    cam_j: str
+    delta: int                          # frames, the pair offset s_j - s_i they were found at
+    track_i: np.ndarray                 # (A,) INDEX_DTYPE, track ids in i
+    track_j: np.ndarray                 # (A,) INDEX_DTYPE, track ids in j
+    passes: np.ndarray                  # (A,) evaluated frames under the tolerance
+    overlap: np.ndarray                 # (A,) evaluated frames both tracks span
+
+
+@dataclass
+class _PairData:
+    """One camera pair's tracks prepared for testing offsets (shared by the scan and associations_at)."""
+    tracks_i: Tracks                    # cut to the scanned frames
+    tracks_j: Tracks                    # cut to the scanned frames +/- offset_reach
+    evaluated: np.ndarray               # local frames of i evaluated
+    rows_i: np.ndarray                  # moving rows by frame, from _moving_rows_by_frame
+    starts_i: np.ndarray
+    first_i: int
+    rows_j: np.ndarray
+    starts_j: np.ndarray
+    first_j: int
+    points_i: np.ndarray                # (N_i, 2) float64 undistorted px
+    points_j: np.ndarray                # (N_j, 2) float64 undistorted px
+    tolerance_j: np.ndarray             # (N_j,) px, per row of j
+    spans_i: tuple                      # from _spans
+    spans_j: tuple
+    id_base: int                        # packs a track pair into one int: track_i * id_base + track_j
 
 
 
@@ -200,67 +229,98 @@ def _overlap(evaluated: np.ndarray, spans_i: tuple, spans_j: tuple, track_i: np.
     return np.maximum(counts, 0)
 
 
+def _prepare_pair(tracks_i: Tracks, tracks_j: Tracks, frames: range, max_offset: float,
+                  settings: AssociationSettings) -> _PairData:
+    """Cut both cameras' tracks to what the offsets can reach, and index their moving rows by frame."""
+    reach = offset_reach(max_offset, tracks_i.fps, settings)                       # frames
+    tracks_i = tracks_in_frames(tracks_i, frames.start, frames.stop - 1)
+    tracks_j = tracks_in_frames(tracks_j, frames.start - reach, frames.stop - 1 + reach)
+    rows_i, starts_i, first_i = _moving_rows_by_frame(tracks_i, settings.min_motion)
+    rows_j, starts_j, first_j = _moving_rows_by_frame(tracks_j, settings.min_motion)
+
+    # j's tolerance per row: a real offset falls between grid points, so allow for j's motion
+    tolerance_j = np.full(len(tracks_j.k), settings.epipolar_tolerance)            # px
+    if settings.speed_allowance:
+        tolerance_j += sample_speeds(tracks_j) * settings.grid_step / 2
+
+    return _PairData(tracks_i=tracks_i, tracks_j=tracks_j,
+                     evaluated=np.arange(frames.start, frames.stop, settings.frame_stride),
+                     rows_i=rows_i, starts_i=starts_i, first_i=first_i,
+                     rows_j=rows_j, starts_j=starts_j, first_j=first_j,
+                     points_i=tracks_i.xy_undistorted.astype(np.float64),
+                     points_j=tracks_j.xy_undistorted.astype(np.float64),
+                     tolerance_j=tolerance_j, spans_i=_spans(tracks_i), spans_j=_spans(tracks_j),
+                     id_base=int(tracks_j.track_id.max()) + 1 if len(tracks_j.k) > 0 else 1)
+
+
+def _consistent_pairs(data: _PairData, fundamental: np.ndarray, delta: int, settings: AssociationSettings
+                      ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Track pairs consistent at pair offset delta (frames) -> (track_i, track_j, passes, overlap)."""
+    passing = [np.empty(0, np.int64)]
+    for k in data.evaluated:
+        frame_i = _rows_at(data.rows_i, data.starts_i, data.first_i, k)
+        frame_j = _rows_at(data.rows_j, data.starts_j, data.first_j, k + delta)
+        if len(frame_i) > 0 and len(frame_j) > 0:
+            distance = epipolar_distance_table(fundamental, data.points_i[frame_i], data.points_j[frame_j])  # px
+            row_a, row_b = np.nonzero(distance < data.tolerance_j[frame_j][None, :])
+            passing.append(data.tracks_i.track_id[frame_i[row_a]].astype(np.int64) * data.id_base
+                           + data.tracks_j.track_id[frame_j[row_b]])
+
+    # Consistent: passes at enough frames, and at half the frames both span (median under tolerance)
+    packed, passes = np.unique(np.concatenate(passing), return_counts=True)
+    track_i, track_j = packed // data.id_base, packed % data.id_base
+    overlap = _overlap(data.evaluated, data.spans_i, data.spans_j, track_i, track_j, delta)
+    keep = (passes * settings.frame_stride >= settings.min_overlap) & (2 * passes >= overlap)
+    return track_i[keep], track_j[keep], passes[keep], overlap[keep]
+
+
 #----------# ONE PAIR #----------#
 
 def scan_pair(tracks_i: Tracks, tracks_j: Tracks, fundamental: np.ndarray, frames: range, max_offset: float,
               settings: AssociationSettings = AssociationSettings()) -> PairOffset:
-    """Votes over the tested pair offsets, and the associations at the peak, for one camera pair.
+    """Votes over the tested pair offsets for one camera pair.
 
-    frames: local frames of camera i to scan (see scan_frames); camera j is used within the
-    largest offset of them.
+    frames: local frames of camera i to scan (see scan_frames); camera j is used within
+    offset_reach of them.
     max_offset: bound on each camera's |s| (s).
     """
     offsets = offset_grid(max_offset, tracks_i.fps, settings)                      # frames
-    tracks_i = tracks_in_frames(tracks_i, frames.start, frames.stop - 1)
-    tracks_j = tracks_in_frames(tracks_j, frames.start + offsets[0], frames.stop - 1 + offsets[-1])
-    evaluated = np.arange(frames.start, frames.stop, settings.frame_stride)       # local frames of i
+    data = _prepare_pair(tracks_i, tracks_j, frames, max_offset, settings)
 
-    # Moving rows per frame, positions, and j's tolerance per row
-    rows_i, starts_i, first_i = _moving_rows_by_frame(tracks_i, settings.min_motion)
-    rows_j, starts_j, first_j = _moving_rows_by_frame(tracks_j, settings.min_motion)
-    points_i = tracks_i.xy_undistorted.astype(np.float64)
-    points_j = tracks_j.xy_undistorted.astype(np.float64)
-    tolerance_j = np.full(len(tracks_j.k), settings.epipolar_tolerance)            # px
-    if settings.speed_allowance:
-        tolerance_j += sample_speeds(tracks_j) * settings.grid_step / 2
-    spans_i, spans_j = _spans(tracks_i), _spans(tracks_j)
-    id_base = int(tracks_j.track_id.max()) + 1 if len(tracks_j.k) > 0 else 1      # packs a pair into one int
-
-    # One offset at a time, so memory holds one offset's passes
-    consistent = []                     # per offset: (track_i, track_j, passes, overlap) of its consistent pairs
+    # One offset at a time, keeping only the tracks of i with a consistent partner there
+    voters = []
     for delta in tqdm(offsets, desc=f"Scanning {tracks_i.cam}-{tracks_j.cam}", unit=" offset", leave=False):
-        passing = [np.empty(0, np.int64)]
-        for k in evaluated:
-            frame_i = _rows_at(rows_i, starts_i, first_i, k)
-            frame_j = _rows_at(rows_j, starts_j, first_j, k + delta)
-            if len(frame_i) > 0 and len(frame_j) > 0:
-                distance = epipolar_distance_table(fundamental, points_i[frame_i], points_j[frame_j])  # px
-                row_a, row_b = np.nonzero(distance < tolerance_j[frame_j][None, :])
-                passing.append(tracks_i.track_id[frame_i[row_a]].astype(np.int64) * id_base
-                               + tracks_j.track_id[frame_j[row_b]])
-
-        # Consistent: passes at enough frames, and at half the frames both span (median under tolerance)
-        packed, passes = np.unique(np.concatenate(passing), return_counts=True)
-        track_i, track_j = packed // id_base, packed % id_base
-        overlap = _overlap(evaluated, spans_i, spans_j, track_i, track_j, int(delta))
-        keep = (passes * settings.frame_stride >= settings.min_overlap) & (2 * passes >= overlap)
-        consistent.append((track_i[keep], track_j[keep], passes[keep], overlap[keep]))
+        voters.append(np.unique(_consistent_pairs(data, fundamental, int(delta), settings)[0]))
 
     # Each track of i spreads one vote over the offsets where it has a consistent partner
-    voters = [np.unique(track_i) for track_i, _, _, _ in consistent]
     voter_offset = np.repeat(np.arange(len(offsets)), [len(ids) for ids in voters])
     _, voter_index, n_passed = np.unique(np.concatenate(voters), return_inverse=True, return_counts=True)
     votes = np.bincount(voter_offset, weights=1.0 / n_passed[voter_index], minlength=len(offsets))
 
-    # Associations at the peak
     # TODO: whole-frame peak only; refine to sub-frame with j's splines (evaluate at t + delta)
-    # TODO: many-to-many; choose one-to-one here or in the multi-view step
-    track_i, track_j, passes, overlap = consistent[int(np.argmax(votes))]
     return PairOffset(cam_i=tracks_i.cam, cam_j=tracks_j.cam, fps=tracks_i.fps, offsets=offsets, votes=votes,
-                      n_moving_i=len(np.unique(tracks_i.track_id[rows_i])),
-                      n_moving_j=len(np.unique(tracks_j.track_id[rows_j])),
-                      track_i=track_i.astype(INDEX_DTYPE), track_j=track_j.astype(INDEX_DTYPE),
-                      passes=passes, overlap=overlap)
+                      n_moving_i=len(np.unique(data.tracks_i.track_id[data.rows_i])),
+                      n_moving_j=len(np.unique(data.tracks_j.track_id[data.rows_j])))
+
+
+def associations_at(tracks_i: Tracks, tracks_j: Tracks, fundamental: np.ndarray, frames: range,
+                    max_offset: float, delta: int, settings: AssociationSettings = AssociationSettings()
+                    ) -> PairAssociations:
+    """Track pairs consistent at one pair offset delta = s_j - s_i (frames), by the scan's rule.
+
+    Use it at a solved offset (Step 4) rather than at each pair's own peak, which weak pairs get wrong.
+    frames, max_offset and settings as for scan_pair; |delta| must be within offset_reach.
+    """
+    # TODO: whole frames only; round a solved offset (sub-frame needs j's splines)
+    # TODO: many-to-many; choose one-to-one here or in the multi-view step
+    reach = offset_reach(max_offset, tracks_i.fps, settings)                       # frames
+    if abs(delta) > reach:
+        raise ValueError(f"pair offset {delta} frames is beyond the reach of {reach} frames")
+    data = _prepare_pair(tracks_i, tracks_j, frames, max_offset, settings)
+    track_i, track_j, passes, overlap = _consistent_pairs(data, fundamental, int(delta), settings)
+    return PairAssociations(cam_i=tracks_i.cam, cam_j=tracks_j.cam, delta=int(delta),
+                            track_i=track_i.astype(INDEX_DTYPE), track_j=track_j.astype(INDEX_DTYPE),
+                            passes=passes, overlap=overlap)
 
 
 
@@ -301,8 +361,7 @@ def cached_scan_pair(seq: str, tracks_i: Tracks, tracks_j: Tracks, fundamental: 
                 pair_offset = PairOffset(
                     cam_i=str(stored["cam_i"]), cam_j=str(stored["cam_j"]), fps=float(stored["fps"]),
                     offsets=stored["offsets"], votes=stored["votes"], n_moving_i=int(stored["n_moving_i"]),
-                    n_moving_j=int(stored["n_moving_j"]), track_i=stored["track_i"], track_j=stored["track_j"],
-                    passes=stored["passes"], overlap=stored["overlap"])
+                    n_moving_j=int(stored["n_moving_j"]))
     from_cache = pair_offset is not None
     if not from_cache:
         pair_offset = scan_pair(tracks_i, tracks_j, fundamental, frames, max_offset, settings)

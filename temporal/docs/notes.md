@@ -2,6 +2,13 @@
 *Written by Claude*
 
 
+## 11 - 2026-12-03: SIFT removed, Step 3 hands over curves
+- SIFT code, scripts, helpers, caches (`descriptors/`, `tuning/`) and results deleted; recoverable from git. Notes #7-8 keep what was learned.
+- Step 3 is a rough first guess; Step 4 resolves the ambiguity. `PairOffset` now holds only the vote curve; `associations_at(delta)` gives the consistent pairs at any offset (the scan's per-offset step, shared via `_prepare_pair` / `_consistent_pairs`), to call at Step 4's solved offsets rather than at each pair's own peak.
+- Checked on 00_00-00_24: same peak, strength and association count (7478) as before the split.
+- Spec and roadmap rewritten to the current state, with a Step 4 handoff section.
+
+
 ## 10 - 2026-12-03: First Step 3 check, scan start moved into the window
 - First check (6 cameras, 14 pairs, first 10 s, stride 2, 112 s): 9/14 exact, 13/14 within 1 frame; 00_02-00_21 failed (+52 vs +43). Strength 2.2-4.8; weakest on 00_02 (615 moving tracks, median length 9).
 - Vote floors rose with the offset, and all four 1-frame misses were +1. Likely cause: the scan started at the track window start, so negative offsets compared i with frames before j's tracks began (or with its sparse first tracks).

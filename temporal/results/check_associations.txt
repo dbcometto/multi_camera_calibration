@@ -59,7 +59,7 @@ Tracks per camera (length in observations; blank runs over 2 frames cut every tr
 
 Subset: 6 cameras, 10.01 s (300 frames) from local frame 90 (60 frames into the window)
 
-Scanned 14 camera pairs in 133 s
+Scanned 14 camera pairs in 204 s
 
 Pairwise offsets (every moving track of i against every moving track of j at each offset; passes under 4 px + j's speed x 0.5 frame;
   consistent = passes at >= 10 frames and at half the frames both span; every 2 frame(s) of i evaluated; offsets in frames, s_j - s_i).
@@ -82,7 +82,7 @@ Pairwise offsets (every moving track of i against every moving track of j at eac
   00_24-00_29    52d      1642      1418    +23    +23     +0       2.3   +17  59%          3523
   9 of 14 pairs exact, 12 within 1 frame
 
-Grid mismatch test in 36 s
+Grid mismatch test in 37 s
 
 Grid mismatch test (pairs with an odd true offset; on even offsets only, the truth sits a full frame from the nearest grid point,
   harsher than the half-frame worst case of a real 1-frame grid; with even offsets, an error of +/-1 frame is the best possible):
@@ -100,5 +100,5 @@ Grid mismatch test (pairs with an odd true offset; on even offsets only, the tru
 Figures:
   saved C:\workspace\multi_camera_calibration\temporal\results\check_associations_curves.png
 
-Done in 175 s
+Done in 251 s
   report saved to C:\workspace\multi_camera_calibration\temporal\results\check_associations.txt

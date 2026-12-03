@@ -147,8 +147,12 @@ def report_splines(tracks: dict[str, Tracks], splines: dict[str, Splines], knot_
 #========================================#
 
 def report_scan(results: dict[tuple[str, str], PairOffset], from_cache: dict[tuple[str, str], bool],
-                injected: dict, cameras: dict[str, Camera], settings: AssociationSettings) -> None:
-    """Print per pair: moving tracks, the true and found offset, the peak's strength and runner-up, associations."""
+                n_associations: dict[tuple[str, str], int], injected: dict, cameras: dict[str, Camera],
+                settings: AssociationSettings) -> None:
+    """Print per pair: moving tracks, the true and found offset, the peak's strength and runner-up, associations.
+
+    n_associations: consistent track pairs at each pair's peak (from associations_at).
+    """
     allowance = (f" + j's speed x {settings.grid_step / 2:g} frame" if settings.speed_allowance else "")
     print(f"\nPairwise offsets (every moving track of i against every moving track of j at each offset; "
           f"passes under {settings.epipolar_tolerance:g} px{allowance};\n"
@@ -167,7 +171,7 @@ def report_scan(results: dict[tuple[str, str], PairOffset], from_cache: dict[tup
         source = "  (cached)" if from_cache[(cam_i, cam_j)] else ""
         print(f"  {cam_i}-{cam_j}  {viewing_angle(cameras[cam_i], cameras[cam_j]):4.0f}d  {result.n_moving_i:8d}  "
               f"{result.n_moving_j:8d}  {true_frames:+5d}  {result.peak_frames:+5d}  {errors[-1]:+5d}  "
-              f"{result.strength:8.1f}  {second:+4d} {ratio:4.0%}  {len(result.track_i):12d}{source}")
+              f"{result.strength:8.1f}  {second:+4d} {ratio:4.0%}  {n_associations[(cam_i, cam_j)]:12d}{source}")
     errors = np.abs(np.array(errors))
     print(f"  {np.count_nonzero(errors == 0)} of {len(errors)} pairs exact, "
           f"{np.count_nonzero(errors <= NEAR_FRAMES)} within {NEAR_FRAMES} frame")
