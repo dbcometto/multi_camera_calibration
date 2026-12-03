@@ -1,52 +1,56 @@
-"""Check Step 3: candidate track pairs across cameras, from SIFT keypoints attached to tracks.
+"""Check Step 3: each camera pair's time offset and track associations, from epipolar geometry alone.
 
 1. Load, inject offsets and track every camera, as check_tracks.py (tracks come from its cache).
-2. Attach SIFT keypoints to every camera's tracks (one process per camera; cached).
-3. Match every camera pair within the angle cap, with the default settings.
-4. Fit splines and judge each candidate against the injected offsets (truth used for
-   evaluation only): recall of moving tracks, and the share of consistent candidates,
-   which is only an upper bound on precision.
-5. Figures: recall per pair against viewing angle; the closest pair's candidates drawn
-   across its two frames, a random sample and the most-voted (the real check of precision).
+2. Scan every pair of CHECK_CAMS within the angle cap over CHECK_DURATION, starting the largest
+   tested offset into the window (scan_frames), cached per pair: votes at every tested offset,
+   the peak, and the associations there.
+3. Report each pair's peak against the injected offset (truth used for evaluation only),
+   with the peak's strength, the runner-up and the moving-track counts.
+4. Grid mismatch test: a few pairs whose true offset is an odd number of frames, scanned on
+   even offsets only, with the speed allowance on and off. A stand-in for real sub-frame
+   offsets, which the loader cannot inject yet.
+5. Figure: every pair's votes against the offset, with the truth and the peak.
 
 Usage (from the repo folder):
     python temporal/scripts/check_associations.py
-    python temporal/scripts/check_associations.py --max-pair-angle 60
-    python temporal/scripts/check_associations.py --no-descriptor-cache
+    python temporal/scripts/check_associations.py --all-pairs
+    python temporal/scripts/check_associations.py --no-association-cache
 """
 import argparse
 import os
 import sys
 import time
+from dataclasses import replace
 
 # Make the repo folder importable when this file is run as a script
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", ".."))
 
-from temporal.scripts.helpers.analysis import (  # noqa: E402
-    PairEvaluation, busiest_frame, evaluate_pairs, match_segments, pair_offset, read_frame,
-    shown_matches)
-from temporal.scripts.helpers.figures import plot_matches, plot_recall  # noqa: E402
-from temporal.scripts.helpers.reports import report_candidates, report_descriptors  # noqa: E402
+from temporal.scripts.helpers.analysis import grid_test_pairs  # noqa: E402
+from temporal.scripts.helpers.figures import plot_vote_curves  # noqa: E402
+from temporal.scripts.helpers.reports import report_grid_test, report_scan  # noqa: E402
 from temporal.scripts.helpers.run_config import (  # noqa: E402
     RESULTS_DIR, RunSetup, add_track_arguments, report_to_file, track_run)
-from temporal.timing_pipeline.step1_tracks.tracker import Tracks  # noqa: E402
-from temporal.timing_pipeline.step2_splines.splines import fit_cameras  # noqa: E402
+from temporal.timing_pipeline.step1_tracks.tracker import Tracks, TrackSettings  # noqa: E402
 from temporal.timing_pipeline.step3_association.association import (  # noqa: E402
-    MAX_PAIR_ANGLE, associate_cameras, viewing_angle)
-from temporal.timing_pipeline.step3_association.descriptors import (  # noqa: E402
-    DescriptorSettings, describe_cameras)
+    AssociationSettings, PairOffset, associate_cameras, cached_scan_pair, scan_frames)
+from temporal.timing_pipeline.step3_association.geometry import MAX_PAIR_ANGLE, fundamental_matrix  # noqa: E402
 
 
 #========================================#
 # CONFIG
 #========================================#
 
-# NOTE: cameras, offsets, the window and the figure settings are shared (helpers/)
-SETTING_LABEL = "default"                   # the association settings reported (see tune_associations.py)
-RECALL_FIGURE_NAME = "check_associations_recall.png"
-MATCHES_FIGURE_NAME = "check_associations_matches.png"
+# NOTE: the reference camera, offsets and window come from run_config, as in every script
+CHECK_CAMS = ["00_00", "00_02", "00_13", "00_21", "00_24", "00_29"]    # the tuning subset of notes #8: 14 pairs within 90 deg
+CHECK_DURATION = 10.0           # s from the window start
+CHECK_FRAME_STRIDE = 2          # frames of i between evaluated frames; ~17 s per pair (30 s at 1) on a 4-core laptop
+                                # NOTE: on 00_00-00_24, stride 1 found the true offset and stride 2 was 1 frame off
+N_GRID_TEST_PAIRS = 3           # pairs with an odd true offset, scanned again on even offsets only
+GRID_TEST_STEP = 2              # frames; puts an odd truth a full frame from the nearest grid point
+CURVES_FIGURE_NAME = "check_associations_curves.png"
 REPORT_NAME = "check_associations.txt"      # copy of everything printed
+
 
 
 
@@ -61,10 +65,10 @@ def parse_args() -> argparse.Namespace:
     """Command-line options; every default comes from run_config, the tracker or the association."""
     parser = argparse.ArgumentParser()
     add_track_arguments(parser)
-    parser.add_argument("--max-pair-angle", type=float, default=MAX_PAIR_ANGLE,
-                        help="largest angle between two cameras' viewing directions (deg)")
-    parser.add_argument("--no-descriptor-cache", action="store_true",
-                        help="describe again and overwrite the descriptor cache")
+    parser.add_argument("--all-pairs", action="store_true",
+                        help=f"scan every pair, not only those within {MAX_PAIR_ANGLE:g} deg")
+    parser.add_argument("--no-association-cache", action="store_true",
+                        help="scan again and overwrite the association cache")
     return parser.parse_args()
 
 
@@ -78,58 +82,54 @@ def main() -> None:
 
 
 def run(args: argparse.Namespace) -> None:
-    """Track (cached), describe (cached), associate every pair, judge against the truth, and save figures."""
+    """Track (cached), scan every pair (cached), report against the truth, run the grid test, and save the figure."""
     run_start = time.time()
     setup, track_settings, tracks = track_run(args)
 
-    # Descriptors
-    print("\nDescribing (one process per camera; cached in temporal/cache)...")
-    step_start = time.time()
-    settings = DescriptorSettings()
-    descriptors, from_cache = describe_cameras(args.seq, setup.paths, tracks, setup.windows, track_settings,
-                                               settings, use_cache=not args.no_descriptor_cache)
-    print(f"  described in {time.time() - step_start:.0f} s")
-    report_descriptors(tracks, descriptors, from_cache, settings)
+    # Subset: CHECK_CAMS over CHECK_DURATION, starting the largest offset into the window (the
+    # window starts at the same local frame for every camera)
+    settings = AssociationSettings(frame_stride=CHECK_FRAME_STRIDE)
+    cams = [cam for cam in args.cams if cam in CHECK_CAMS]         # the run's order, reference first
+    frames = scan_frames(setup.windows[cams[0]], args.max_offset, setup.fps, settings,
+                         int(round(CHECK_DURATION * setup.fps)))
+    print(f"\nSubset: {len(cams)} cameras, {len(frames) / setup.fps:g} s ({len(frames)} frames) from local "
+          f"frame {frames.start} ({frames.start - setup.windows[cams[0]]['skip']} frames into the window)")
 
-    # Candidates
+    # Scan every pair
     step_start = time.time()
-    candidates = associate_cameras(setup.cameras, descriptors, args.max_offset, args.max_pair_angle)
-    print(f"\nAssociated {len(candidates)} camera pairs in {time.time() - step_start:.0f} s")
+    results, from_cache = associate_cameras(
+        args.seq, setup.cameras, {cam: tracks[cam] for cam in cams}, setup.windows, frames, args.max_offset,
+        track_settings, None if args.all_pairs else MAX_PAIR_ANGLE, settings,
+        use_cache=not args.no_association_cache)
+    print(f"\nScanned {len(results)} camera pairs in {time.time() - step_start:.0f} s")
+    report_scan(results, from_cache, setup.injected, setup.cameras, settings)
 
-    # Judge against the injected offsets (evaluation only)
+    # Grid mismatch test
     step_start = time.time()
-    splines = fit_cameras(tracks)
-    evaluations = {SETTING_LABEL: evaluate_pairs(candidates, tracks, splines, setup.cameras, setup.injected,
-                                                 "Judging")}
-    print(f"\nFitted splines and judged the candidates in {time.time() - step_start:.0f} s")
-    report_candidates(evaluations, setup.cameras)
+    runs = grid_test(args, setup, track_settings, tracks, frames, results, settings)
+    print(f"\nGrid mismatch test in {time.time() - step_start:.0f} s")
+    report_grid_test(runs, setup.injected)
 
-    # Figures
+    # Figure
     print("\nFigures:")
-    plot_recall(evaluations, setup.cameras, os.path.join(RESULTS_DIR, RECALL_FIGURE_NAME))
-    matches_figure(setup, tracks, evaluations[SETTING_LABEL])
+    plot_vote_curves(results, setup.injected, setup.cameras, settings, os.path.join(RESULTS_DIR, CURVES_FIGURE_NAME))
     print(f"\nDone in {time.time() - run_start:.0f} s")
 
 
-def matches_figure(setup: RunSetup, tracks: dict[str, Tracks],
-                   evaluations: dict[tuple[str, str], PairEvaluation]) -> None:
-    """Draw the closest camera pair's candidates at its busiest frame and the simultaneous frame in j."""
-    cam_i, cam_j = min(evaluations, key=lambda pair: viewing_angle(setup.cameras[pair[0]],
-                                                                   setup.cameras[pair[1]]))
-    evaluation = evaluations[(cam_i, cam_j)]
-
-    # TODO: nearest frame only while injected offsets are whole frames
-    k_i = busiest_frame(evaluation.candidates, tracks[cam_i])
-    k_j = k_i + int(round(pair_offset(setup.injected, cam_i, cam_j) * setup.fps))
-    points_i, points_j, consistent, votes = match_segments(evaluation.candidates, evaluation.consistent,
-                                                           tracks[cam_i], tracks[cam_j], k_i, k_j)
-    sample, most_voted = shown_matches(votes)
-    panels = [(name, points_i[rows], points_j[rows], consistent[rows])
-              for name, rows in (("Random sample", sample), ("Most votes", most_voted))]
-    frame_i = read_frame(setup.paths[cam_i], setup.windows[cam_i], k_i)
-    frame_j = read_frame(setup.paths[cam_j], setup.windows[cam_j], k_j)
-    plot_matches(frame_i, frame_j, (cam_i, cam_j), (k_i / setup.fps, k_j / setup.fps), panels, len(votes),
-                 os.path.join(RESULTS_DIR, MATCHES_FIGURE_NAME))
+def grid_test(args: argparse.Namespace, setup: RunSetup, track_settings: TrackSettings, tracks: dict[str, Tracks],
+              frames: range, results: dict[tuple[str, str], PairOffset], settings: AssociationSettings
+              ) -> dict[str, dict[tuple[str, str], PairOffset]]:
+    """Scan pairs with an odd true offset on even offsets only, allowance on and off -> {label: {pair: PairOffset}}."""
+    pairs = grid_test_pairs(list(results), setup.injected, N_GRID_TEST_PAIRS)
+    variants = {"even, speed allowance": replace(settings, grid_step=GRID_TEST_STEP, speed_allowance=True),
+                "even, no allowance": replace(settings, grid_step=GRID_TEST_STEP, speed_allowance=False)}
+    runs = {"1-frame grid": {pair: results[pair] for pair in pairs}}
+    for label, variant in variants.items():
+        runs[label] = {(cam_i, cam_j): cached_scan_pair(
+            args.seq, tracks[cam_i], tracks[cam_j], fundamental_matrix(setup.cameras[cam_i], setup.cameras[cam_j]),
+            (setup.windows[cam_i], setup.windows[cam_j]), frames, args.max_offset, track_settings, variant,
+            use_cache=not args.no_association_cache)[0] for cam_i, cam_j in pairs}
+    return runs
 
 
 if __name__ == "__main__":

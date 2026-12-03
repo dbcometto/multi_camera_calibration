@@ -1,4 +1,6 @@
-"""Step 3a: Descriptors. SIFT keypoints attached to each camera's tracks, for matching across cameras.
+"""ARCHIVED (frozen, not maintained): the appearance-only Step 3, replaced by step3_association (notes #9).
+
+Step 3a: Descriptors. SIFT keypoints attached to each camera's tracks, for matching across cameras.
 
 Each camera is described on its own, in one pass over its frame window:
 

@@ -3,14 +3,13 @@ import numpy as np
 from tqdm import tqdm
 
 from temporal.scripts.helpers.analysis import (
-    EPIPOLAR_TOLERANCE, MIN_MOTION, TRACK_COUNT_PERCENTILE, PairEvaluation, RunSummary, blank_runs,
-    described_share, holdout_rms, moving_track_ids, offset_ms, pareto_front, track_lengths)
+    PEAK_EXCLUSION, blank_runs, holdout_rms, offset_ms, pair_offset_frames, runner_up, track_lengths)
 from temporal.timing_pipeline.step0_data.loader import (
     Camera, VideoInfo, load_calibration, probe_video, undistort_points)
 from temporal.timing_pipeline.step1_tracks.tracker import Tracks, TrackSettings
 from temporal.timing_pipeline.step2_splines.splines import Splines
-from temporal.timing_pipeline.step3_association.association import viewing_angle
-from temporal.timing_pipeline.step3_association.descriptors import Descriptors, DescriptorSettings
+from temporal.timing_pipeline.step3_association.association import AssociationSettings, PairOffset
+from temporal.timing_pipeline.step3_association.geometry import MIN_MOTION, moving_track_ids, viewing_angle
 
 
 #========================================#
@@ -19,7 +18,7 @@ from temporal.timing_pipeline.step3_association.descriptors import Descriptors, 
 
 N_UNDISTORT_REPORT = 3      # cameras shown in the undistortion report
 HIGH_PERCENTILE = 95        # %; the upper statistic reported next to medians
-VOTE_BUCKETS = (1, 2, 3, 4) # votes per candidate reported apart; the last bucket holds this many or more
+NEAR_FRAMES = 1             # frames; a peak this close to the truth counts as near
 
 
 
@@ -142,121 +141,56 @@ def report_splines(tracks: dict[str, Tracks], splines: dict[str, Splines], knot_
 
 
 
+
 #========================================#
 # ASSOCIATION
 #========================================#
 
-def report_descriptors(tracks: dict[str, Tracks], descriptors: dict[str, Descriptors],
-                       from_cache: dict[str, bool], settings: DescriptorSettings) -> None:
-    """Print each camera's keypoints, attachments, and how many tracks got a descriptor."""
-    print(f"\nDescriptors per camera (SIFT every {settings.detect_stride} frames at downscale "
-          f"{settings.downscale}; a track asks at its "
-          f"start, after moving {settings.describe_distance:g} px, or after {settings.max_describe_gap} "
-          f"frames; attached within {settings.attach_radius:g} keypoint sizes):")
-    for cam, camera_descriptors in descriptors.items():
-        track_share, observation_share = described_share(tracks[cam], camera_descriptors)
-        n_keypoints, n_attachments = len(camera_descriptors.k), len(camera_descriptors.track_id)
-        source = "cached" if from_cache[cam] else "made"
-        print(f"  {cam}  {n_keypoints:7d} keypoints  {n_attachments:7d} attachments "
-              f"({n_attachments / max(n_keypoints, 1):.2f} per keypoint)  "
-              f"tracks described {track_share:6.1%}  holding {observation_share:6.1%} of obs  ({source})")
+def report_scan(results: dict[tuple[str, str], PairOffset], from_cache: dict[tuple[str, str], bool],
+                injected: dict, cameras: dict[str, Camera], settings: AssociationSettings) -> None:
+    """Print per pair: moving tracks, the true and found offset, the peak's strength and runner-up, associations."""
+    allowance = (f" + j's speed x {settings.grid_step / 2:g} frame" if settings.speed_allowance else "")
+    print(f"\nPairwise offsets (every moving track of i against every moving track of j at each offset; "
+          f"passes under {settings.epipolar_tolerance:g} px{allowance};\n"
+          f"  consistent = passes at >= {settings.min_overlap} frames and at half the frames both span; "
+          f"every {settings.frame_stride} frame(s) of i evaluated; offsets in frames, s_j - s_i).\n"
+          "  strength = peak votes / mean votes (1 = flat).  runner-up = the strongest offset more than "
+          f"{PEAK_EXCLUSION} frames from the peak, and its votes as a share of the peak's.\n"
+          "  moving = tracks moving >= "
+          f"{settings.min_motion:g} px in the scanned frames: a busier pair has more accidental passes, so a higher floor.")
+    print(f"  {'pair':11s}  angle  moving i  moving j   true   peak  error  strength   runner-up  associations")
+    errors = []
+    for (cam_i, cam_j), result in results.items():
+        true_frames = pair_offset_frames(injected, cam_i, cam_j)
+        errors.append(result.peak_frames - true_frames)
+        second, ratio = runner_up(result)
+        source = "  (cached)" if from_cache[(cam_i, cam_j)] else ""
+        print(f"  {cam_i}-{cam_j}  {viewing_angle(cameras[cam_i], cameras[cam_j]):4.0f}d  {result.n_moving_i:8d}  "
+              f"{result.n_moving_j:8d}  {true_frames:+5d}  {result.peak_frames:+5d}  {errors[-1]:+5d}  "
+              f"{result.strength:8.1f}  {second:+4d} {ratio:4.0%}  {len(result.track_i):12d}{source}")
+    errors = np.abs(np.array(errors))
+    print(f"  {np.count_nonzero(errors == 0)} of {len(errors)} pairs exact, "
+          f"{np.count_nonzero(errors <= NEAR_FRAMES)} within {NEAR_FRAMES} frame")
 
 
-def _vote_bucket(votes: np.ndarray) -> np.ndarray:
-    """Index into VOTE_BUCKETS of each candidate's votes (the last bucket is open-ended)."""
-    return np.searchsorted(VOTE_BUCKETS, np.minimum(votes, VOTE_BUCKETS[-1]))
-
-
-def report_candidates(evaluations: dict[str, dict[tuple[str, str], PairEvaluation]],
-                      cameras: dict[str, Camera]) -> None:
-    """Print per pair, for each transfer setting: candidates, recall and consistent share; then by votes.
-
-    evaluations: {setting label: {(cam_i, cam_j): PairEvaluation}}, every setting over the same pairs.
-    """
-    labels = list(evaluations)
-    pairs = list(evaluations[labels[0]])
-    print(f"\nCandidates per camera pair (judged at the injected offset: consistent = median epipolar "
-          f"distance < {EPIPOLAR_TOLERANCE:g} px).\n"
-          "  recall = share of camera i's moving tracks with a consistent candidate (relative: "
-          "includes tracks j cannot see)\n"
-          "  consistent = share of candidates that are consistent (an UPPER BOUND on precision: "
-          "wrong matches along the epipolar line pass)")
-    header = "".join(f" | {label:>10s}: candidates  recall  consistent" for label in labels)
-    print(f"  {'pair':11s}  angle  kp matches{header}")
-    for pair in pairs:
-        cam_i, cam_j = pair
-        columns = ""
-        for label in labels:
-            evaluation = evaluations[label][pair]
-            consistent_share = np.mean(evaluation.consistent) if len(evaluation.consistent) > 0 else np.nan
-            columns += (f" | {'':10s}  {len(evaluation.consistent):10d}  {evaluation.recall:6.1%}  "
-                        f"{consistent_share:10.1%}")
-        angle = viewing_angle(cameras[cam_i], cameras[cam_j])          # deg
-        n_matches = evaluations[labels[0]][pair].candidates.n_keypoint_matches
-        print(f"  {cam_i}-{cam_j}  {angle:4.0f}d  {n_matches:10d}{columns}")
-
-    # Consistent share by votes, over all pairs
-    print("\nConsistent share by votes (all pairs; upper bound on precision):")
-    for label in labels:
-        votes = np.concatenate([evaluation.candidates.votes for evaluation in evaluations[label].values()])
-        consistent = np.concatenate([evaluation.consistent for evaluation in evaluations[label].values()])
-        buckets = _vote_bucket(votes)
-        columns = ""
-        for index, bucket_votes in enumerate(VOTE_BUCKETS):
-            name = f"{bucket_votes}+" if index == len(VOTE_BUCKETS) - 1 else f"{bucket_votes}"
-            in_bucket = buckets == index
-            share = np.mean(consistent[in_bucket]) if in_bucket.any() else np.nan
-            columns += f"  votes {name:2s}: {np.count_nonzero(in_bucket):8d} at {share:6.1%}"
-        print(f"  {label:>10s}{columns}")
+def report_grid_test(runs: dict[str, dict[tuple[str, str], PairOffset]], injected: dict) -> None:
+    """Print per pair and per run (label -> results over the same pairs): the peak, its error and strength."""
+    labels = list(runs)
+    print("\nGrid mismatch test (pairs with an odd true offset; on even offsets only, the truth sits a full "
+          "frame from the nearest grid point,\n  harsher than the half-frame worst case of a real 1-frame grid; "
+          "with even offsets, an error of +/-1 frame is the best possible):")
+    label_width = max(len(label) for label in labels)
+    print(f"  {'pair':11s}   true  {'grid':{label_width}s}   peak  error  strength")
+    for pair in runs[labels[0]]:
+        true_frames = pair_offset_frames(injected, *pair)
+        for index, label in enumerate(labels):
+            result = runs[label][pair]
+            pair_column = f"{pair[0]}-{pair[1]}  {true_frames:+5d}" if index == 0 else " " * 18
+            print(f"  {pair_column}  {label:{label_width}s}  {result.peak_frames:+5d}  "
+                  f"{result.peak_frames - true_frames:+5d}  {result.strength:8.1f}")
 
 
 
 
 
 
-#========================================#
-# TUNING
-#========================================#
-
-def report_ceiling(oracle: dict[tuple[str, str], PairEvaluation], baseline: dict[tuple[str, str], PairEvaluation],
-                   per_track: dict[tuple[str, str], tuple[float, float]], cameras: dict[str, Camera]) -> None:
-    """Print per pair the baseline's recall against the geometry-only oracle's (the ceiling), with inflation checks.
-
-    per_track: (median, upper percentile) of the oracle's consistent candidates per moving track.
-    """
-    print(f"\nRecall ceiling: geometry-only oracle at the injected offset (appearance ignored; < "
-          f"{EPIPOLAR_TOLERANCE:g} px).\n"
-          "  recall = share of camera i's moving tracks with a consistent candidate; 'moving' counts only "
-          "candidates to camera j's moving tracks\n"
-          "  per track = the oracle's consistent candidates per moving track (median / "
-          f"p{TRACK_COUNT_PERCENTILE}): dozens mean accidental passes inflate the ceiling")
-    print(f"  {'pair':11s}  angle | baseline: recall  moving | oracle: recall  moving  candidates  per track")
-    for pair, oracle_evaluation in oracle.items():
-        cam_i, cam_j = pair
-        median, upper = per_track[pair]
-        print(f"  {cam_i}-{cam_j}  {viewing_angle(cameras[cam_i], cameras[cam_j]):4.0f}d |"
-              f"           {baseline[pair].recall:6.1%}  {baseline[pair].recall_moving:6.1%} |"
-              f"         {oracle_evaluation.recall:6.1%}  {oracle_evaluation.recall_moving:6.1%}"
-              f"  {np.count_nonzero(oracle_evaluation.consistent):10d}  {median:4.0f} / {upper:4.0f}")
-    print(f"  {'mean':11s}       |"
-          f"           {np.nanmean([evaluation.recall for evaluation in baseline.values()]):6.1%}"
-          f"  {np.nanmean([evaluation.recall_moving for evaluation in baseline.values()]):6.1%} |"
-          f"         {np.nanmean([evaluation.recall for evaluation in oracle.values()]):6.1%}"
-          f"  {np.nanmean([evaluation.recall_moving for evaluation in oracle.values()]):6.1%}")
-
-
-def report_sweep(summaries: list[RunSummary]) -> None:
-    """Print one row per sweep run, marking the Pareto front of recall against candidate count."""
-    recall = np.array([summary.recall for summary in summaries])
-    recall_moving = np.array([summary.recall_moving for summary in summaries])
-    candidates = np.array([summary.n_candidates for summary in summaries])
-    front = pareto_front(recall, candidates)
-    front_moving = pareto_front(recall_moving, candidates)
-    print("\nSweep (one lever at a time; recall is the mean over pairs; P = Pareto front: no other run has "
-          "both higher recall and fewer candidates,\n  first for recall, then for recall counting only "
-          "candidates to camera j's moving tracks):")
-    print(f"  {'run':20s}  keypoints  described  candidates  recall  moving  consistent  P  P")
-    for summary, on_front, on_front_moving in zip(summaries, front, front_moving):
-        print(f"  {summary.name:20s}  {summary.n_keypoints:9d}  {summary.described:9.1%}  "
-              f"{summary.n_candidates:10d}  {summary.recall:6.1%}  {summary.recall_moving:6.1%}  "
-              f"{summary.consistent:10.1%}  {'*' if on_front else ' '}  {'*' if on_front_moving else ' '}")

@@ -126,6 +126,15 @@ class Tracks:
         return np.split(np.arange(len(self.track_id)), first_rows[1:])
 
 
+def tracks_in_frames(tracks: Tracks, first: int, last: int) -> Tracks:
+    """One camera's observations at local frames first..last (inclusive), as a new Tracks."""
+    rows = (tracks.k >= first) & (tracks.k <= last)
+    blanks = (tracks.blank_k >= first) & (tracks.blank_k <= last)
+    return Tracks(cam=tracks.cam, fps=tracks.fps, track_id=tracks.track_id[rows], k=tracks.k[rows],
+                  xy=tracks.xy[rows], xy_undistorted=tracks.xy_undistorted[rows],
+                  blank_k=tracks.blank_k[blanks], n_rejected=tracks.n_rejected)
+
+
 
 
 

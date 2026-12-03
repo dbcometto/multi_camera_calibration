@@ -6,17 +6,16 @@ import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection
 from matplotlib.figure import Figure
-from matplotlib.lines import Line2D
-from matplotlib.ticker import PercentFormatter
 
 from temporal.scripts.helpers.analysis import (
-    EPIPOLAR_TOLERANCE, EXAMPLE_DURATION, MOTION_SCALE, TRAIL_FRAMES, PairEvaluation, example_track,
-    live_counts, offset_ms, track_lengths, trails)
+    EXAMPLE_DURATION, MOTION_SCALE, TRAIL_FRAMES, example_track, live_counts, offset_ms, pair_offset_frames,
+    track_lengths, trails)
 from temporal.timing_pipeline.plots import ACCENT, MUTED, TRACE, style
 from temporal.timing_pipeline.step0_data.loader import Camera
 from temporal.timing_pipeline.step1_tracks.tracker import Tracks, TrackSettings
 from temporal.timing_pipeline.step2_splines.splines import Splines, evaluate_splines
-from temporal.timing_pipeline.step3_association.association import viewing_angle
+from temporal.timing_pipeline.step3_association.association import AssociationSettings, PairOffset
+from temporal.timing_pipeline.step3_association.geometry import viewing_angle
 
 
 #========================================#
@@ -96,15 +95,10 @@ KNOT_MARKER_SIZE = 6        # pt
 
 #===============# ASSOCIATION #===============#
 
-RECALL_FIGURE_SIZE = (8.0, 4.5)     # in
-RECALL_MARKER_SIZE = 40             # pt^2, scatter marker area
-RECALL_MARKERS = ("o", "^")         # one per transfer setting, so identity is not colour alone
-MARKER_RING_WIDTH = 0.8             # pt; white ring around overlapping markers
-MATCH_FIGURE_WIDTH = 16.0           # in; the two frames side by side
-MATCH_LINE_WIDTH = 0.6              # pt
-MATCH_LINE_ALPHA = 0.8
-MATCH_DASH = (0, (3, 2))            # inconsistent candidates: dashed as well as orange
-MATCH_POINT_SIZE = 4                # pt^2, scatter marker area
+CURVE_PANEL_HEIGHT = 2.2           # in
+TRUTH_DASH = (0, (3, 2))            # injected offset: dashed as well as orange
+TRUTH_WIDTH = 1.0                   # pt
+PEAK_MARKER_SIZE = 25               # pt^2, scatter marker area
 
 
 
@@ -346,76 +340,30 @@ def plot_examples(tracks: dict[str, Tracks], splines: dict[str, Splines], figure
 # ASSOCIATION
 #========================================#
 
-def plot_recall(evaluations: dict[str, dict[tuple[str, str], PairEvaluation]], cameras: dict[str, Camera],
-                figure_path: str) -> None:
-    """Recall per camera pair against the pair's viewing angle, one series per transfer setting."""
+def plot_vote_curves(results: dict[tuple[str, str], PairOffset], injected: dict, cameras: dict[str, Camera],
+                     settings: AssociationSettings, figure_path: str) -> None:
+    """One panel per camera pair: votes against the tested pair offset, with the injected offset and the peak."""
     plt = style()
-    fig, ax = plt.subplots(figsize=RECALL_FIGURE_SIZE)
-    for (label, pair_evaluations), color, marker in zip(evaluations.items(), (TRACE, ACCENT), RECALL_MARKERS):
-        angles = [viewing_angle(cameras[cam_i], cameras[cam_j]) for cam_i, cam_j in pair_evaluations]  # deg
-        recalls = [evaluation.recall for evaluation in pair_evaluations.values()]
-        ax.scatter(angles, recalls, s=RECALL_MARKER_SIZE, color=color, marker=marker, label=label,
-                   edgecolors="white", linewidths=MARKER_RING_WIDTH)
-    ax.yaxis.set_major_formatter(PercentFormatter(xmax=1.0))
-    ax.set_ylim(bottom=0)
-    ax.set_xlabel("angle between viewing directions  (deg)")
-    ax.set_ylabel("recall")
-    ax.legend(loc="upper right")
-    _finish(fig, plt, "Track association: recall per camera pair",
-            "Recall: share of camera i's moving tracks with a candidate in camera j whose median "
-            f"epipolar distance at the injected offset is < {EPIPOLAR_TOLERANCE:g} px.\n"
-            "Relative, for tuning: it counts tracks camera j cannot see.  One marker per camera pair.",
+    fig, axes = _panel_grid(plt, len(results), CURVE_PANEL_HEIGHT)
+    for ax, ((cam_i, cam_j), result) in zip(axes.flat, results.items()):
+        ax.fill_between(result.offsets, 0, result.votes, color=TRACE, alpha=FILL_ALPHA, linewidth=0)
+        ax.plot(result.offsets, result.votes, color=TRACE, linewidth=TRACE_WIDTH)
+        ax.axvline(pair_offset_frames(injected, cam_i, cam_j), color=ACCENT, linestyle=TRUTH_DASH,
+                   linewidth=TRUTH_WIDTH)
+        ax.scatter([result.peak_frames], [np.max(result.votes)], s=PEAK_MARKER_SIZE, color=TRACE, zorder=3)
+        ax.set_ylim(bottom=0)
+        ax.set_title(f"{cam_i}-{cam_j}  {viewing_angle(cameras[cam_i], cameras[cam_j]):.0f} deg  "
+                     f"strength {result.strength:.1f}", fontsize=PANEL_TITLE_FONT_SIZE)
+        ax.set_xlabel("pair offset  s_j - s_i  (frames)")
+        ax.set_ylabel("votes")
+    for ax in axes.flat[len(results):]:
+        ax.set_axis_off()
+
+    _finish(fig, plt, "Pairwise offsets: epipolar votes per camera pair",
+            "Votes: each moving track of camera i spreads one vote over the offsets where some moving track "
+            f"of j stays within {settings.epipolar_tolerance:g} px of its epipolar line"
+            f"{' (+ speed allowance)' if settings.speed_allowance else ''} for most of their overlap.\n"
+            "Dashed orange: the injected offset.  Dot: the peak.  "
+            "Strength: peak votes / mean votes (1 = flat).",
             figure_path)
 
-
-def _draw_matches(ax: Axes, composite: np.ndarray, width: int, points_i: np.ndarray, points_j: np.ndarray,
-                  consistent: np.ndarray, title: str) -> None:
-    """One panel: the side-by-side frames, each candidate a line between its tracks' points (raw px)."""
-    ax.imshow(composite, cmap="gray", vmin=0, vmax=GRAY_MAX, alpha=IMAGE_ALPHA)
-
-    # Camera j's points sit one frame width to the right
-    shifted_j = points_j + np.array([width, 0.0])
-    for fits, color, linestyle in ((False, ACCENT, MATCH_DASH), (True, TRACE, "solid")):
-        chosen = consistent == fits
-        segments = np.stack([points_i[chosen], shifted_j[chosen]], axis=1)
-        ax.add_collection(LineCollection(segments, colors=color, linewidths=MATCH_LINE_WIDTH,
-                                         linestyles=linestyle, alpha=MATCH_LINE_ALPHA))
-        ends = np.concatenate([points_i[chosen], shifted_j[chosen]])
-        ax.scatter(ends[:, 0], ends[:, 1], s=MATCH_POINT_SIZE, color=color, linewidths=0)
-    ax.set_axis_off()
-
-    # Legend from proxies, so it does not depend on which kinds are present
-    n_consistent = int(np.count_nonzero(consistent))
-    handles = [Line2D([], [], color=TRACE, label=f"consistent ({n_consistent})"),
-               Line2D([], [], color=ACCENT, linestyle=MATCH_DASH,
-                      label=f"inconsistent ({len(consistent) - n_consistent})")]
-    ax.legend(handles=handles, loc="upper left", bbox_to_anchor=(0, -0.01), ncol=2)
-    ax.set_title(title, fontsize=PANEL_TITLE_FONT_SIZE)
-
-
-def plot_matches(frame_i: np.ndarray, frame_j: np.ndarray, pair: tuple[str, str], times: tuple[float, float],
-                 panels: list[tuple[str, np.ndarray, np.ndarray, np.ndarray]], n_alive: int,
-                 figure_path: str) -> None:
-    """Stacked panels of one camera pair's candidates over its two frames side by side.
-
-    times: local times (s) of the two frames, the second at the injected offset from the first.
-    panels: (name, raw px in i (n, 2), raw px in j (n, 2), consistent (n,)) per panel.
-    n_alive: candidates alive at both frames, of which each panel shows a selection.
-    """
-    plt = style()
-    height, width = frame_i.shape                       # px
-    panel_height = MATCH_FIGURE_WIDTH * height / (2 * width)                        # in
-    fig, axes = plt.subplots(len(panels), 1, squeeze=False,
-                             figsize=(MATCH_FIGURE_WIDTH, panel_height * len(panels) + GRID_MARGIN))
-    composite = np.hstack([frame_i, frame_j])
-    cam_i, cam_j = pair
-    for ax, (name, points_i, points_j, consistent) in zip(axes[:, 0], panels):
-        _draw_matches(ax, composite, width, points_i, points_j, consistent,
-                      f"{name}:  {cam_i}  t = {times[0]:.2f} s          {cam_j}  t = {times[1]:.2f} s")
-    _finish(fig, plt, f"Track association: candidates between {cam_i} and {cam_j}",
-            f"Each panel shows up to {len(panels[0][3])} of the {n_alive} candidates alive at both frames.  "
-            "Each line joins a candidate's two tracks, at the frames the injected offset says are "
-            f"simultaneous.\nConsistent: median epipolar distance < {EPIPOLAR_TOLERANCE:g} px at that "
-            "offset.  The real check of precision: a consistent line can still join two different "
-            "points on one epipolar line.",
-            figure_path)

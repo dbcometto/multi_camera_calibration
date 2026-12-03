@@ -1,4 +1,6 @@
-"""Tune Step 3 on a fast subset: recall against candidate count, one lever at a time.
+"""ARCHIVED (frozen, not maintained): the appearance-only Step 3 sweep (notes #8).
+
+Tune Step 3 on a fast subset: recall against candidate count, one lever at a time.
 
 1. Load, inject offsets and track every camera, as check_tracks.py (tracks come from its cache).
 2. Cut TUNE_CAMS' tracks to the first TUNE_DURATION of the window, and fit their splines.
@@ -11,7 +13,7 @@ Caveats: settings are tuned and judged on one sequence, so they may fit this dat
 at a time misses interactions (CLAHE and the contrast threshold both add keypoints).
 
 Usage (from the repo folder):
-    python temporal/scripts/tune_associations.py
+    python temporal/scripts/_archive_step3_sift/tune_associations.py
 """
 import argparse
 import os
@@ -23,20 +25,22 @@ from tqdm import tqdm
 
 # Make the repo folder importable when this file is run as a script
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", ".."))
+sys.path.insert(0, os.path.join(HERE, "..", "..", ".."))
 
-from temporal.scripts.helpers.analysis import (  # noqa: E402
-    PairEvaluation, cached_oracle, candidates_per_track, evaluate_pairs, moving_track_ids, pair_offset,
-    summarise_run, tracks_in_frames, tuning_descriptor_dir)
-from temporal.scripts.helpers.reports import report_ceiling, report_sweep  # noqa: E402
+from temporal.scripts._archive_step3_sift.helpers_sift import (  # noqa: E402
+    PairEvaluation, cached_oracle, candidates_per_track, evaluate_pairs, report_ceiling, report_sweep,
+    summarise_run, tuning_descriptor_dir)
+from temporal.scripts.helpers.analysis import pair_offset  # noqa: E402
 from temporal.scripts.helpers.run_config import (  # noqa: E402
     RESULTS_DIR, RunSetup, add_track_arguments, report_to_file, track_run)
-from temporal.timing_pipeline.step1_tracks.tracker import Tracks, TrackSettings  # noqa: E402
-from temporal.timing_pipeline.step2_splines.splines import Splines, fit_cameras  # noqa: E402
-from temporal.timing_pipeline.step3_association.association import (  # noqa: E402
-    PAIR_OFFSET_SPAN, associate_cameras, camera_pairs, fundamental_matrix)
-from temporal.timing_pipeline.step3_association.descriptors import (  # noqa: E402
+from temporal.timing_pipeline._archive_step3_sift.association import (  # noqa: E402
+    PAIR_OFFSET_SPAN, associate_cameras)
+from temporal.timing_pipeline._archive_step3_sift.descriptors import (  # noqa: E402
     DescriptorSettings, describe_cameras)
+from temporal.timing_pipeline.step1_tracks.tracker import Tracks, TrackSettings, tracks_in_frames  # noqa: E402
+from temporal.timing_pipeline.step2_splines.splines import Splines, fit_cameras  # noqa: E402
+from temporal.timing_pipeline.step3_association.geometry import (  # noqa: E402
+    camera_pairs, fundamental_matrix, moving_track_ids)
 
 
 #========================================#

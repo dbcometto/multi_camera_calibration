@@ -50,7 +50,7 @@ Currently done with a gaussian distribution, rounded to the nearest whole frame,
 **Timing Signal**
 - At the correct timing offset, $x_i$ and $x_j$ see $X$ at the same instant, so $x_j$ lies on the epipolar line.
 - At a wrong timing offset, $X$ has moved between the two observations, so $x_j$ drifts off the line.  We can use this deviation as a signal carrying timing information.
-- Two blind spots: with a static rig, static points always lie on their lines, so they carry no timing signal. Motion that stays within the epipolar plane (e.g. directly towards one camera) slides $x_j$ along the line, so it carries no signal either.
+- Two blind spots: with a static rig, static points always lie on their lines, so they carry no timing signal. Motion that stays within the epipolar plane (e.g. directly towards one camera) slides $x_j$ along the line, so it also carries no signal.
 
 
 ### Example:

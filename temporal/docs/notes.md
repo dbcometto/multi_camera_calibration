@@ -2,6 +2,28 @@
 *Written by Claude*
 
 
+## 10 - 2026-12-03: First Step 3 check, scan start moved into the window
+- First check (6 cameras, 14 pairs, first 10 s, stride 2, 112 s): 9/14 exact, 13/14 within 1 frame; 00_02-00_21 failed (+52 vs +43). Strength 2.2-4.8; weakest on 00_02 (615 moving tracks, median length 9).
+- Vote floors rose with the offset, and all four 1-frame misses were +1. Likely cause: the scan started at the track window start, so negative offsets compared i with frames before j's tracks began (or with its sparse first tracks).
+- Fix (no new setting): `scan_frames` starts and ends i's scan `offset_reach` (60 frames) inside the window; `offset_reach` is now shared with `offset_grid`.
+- Rerun: about the same, 9/14 exact, 12/14 within 1 frame. Better: 00_00-00_24 exact (strength 2.4 -> 3.5), flatter floors on the 00_00 and 00_13 pairs, misses no longer all +1. Worse: 00_02-00_13 peaks at the grid edge (+60 vs +27); 00_02-00_21 still off (+50 vs +43).
+- So missing j data was not the main cause. The remaining tilt is on 00_02's pairs: tiny true peaks (7-9 votes; 615 moving tracks, median length 9) against a floor that likely grows with scene motion over time (j's moving tracks rose 10-20% with the 2 s shift). Unconfirmed; the chance-level model (a x C(delta)) would test it. Left open.
+- Decision: move on to least squares, which should reject such pairs: 00_02's two good pairs agree with the rest (-14 + 8 = -6 = 00_00-00_24), the bad ones do not.
+- Grid mismatch test (3 pairs, truth a frame off the even grid): every peak +1, the best possible; the speed allowance lowered strength (2.7-3.0 vs 4.7-5.8 without). Decision deferred until after the rerun.
+- Runner-up at peak +/-4 frames on most pairs: the peak's shoulder, as `PEAK_EXCLUSION` (3) is narrower than the peaks.
+- Docs: the grid has 121 offsets (reach 60 frames), not 123.
+
+
+## 9 - 2026-12-03: Step 3 rework: geometry-led offset vote
+- Step 3 is now association + pair offset from epipolar geometry alone, merging the old Steps 3 and 4. With one unknown per pair, RANSAC becomes an exhaustive 1-D vote over whole-frame offsets within +/-2 * max offset. Later steps renumbered (4 least squares, 5 groups, 6 BA).
+- SIFT code frozen in `timing_pipeline/_archive_step3_sift/` and `scripts/_archive_step3_sift/` (with its helpers, so live helpers do not import it); delete later if unused. Geometry helpers moved to `step3_association/geometry.py`; `moving_track_ids` to geometry and `tracks_in_frames` to the tracker, since the pipeline needs them.
+- Moving tracks only on both sides (static ones agree with every offset). Pass = epipolar distance < 4 px + j's speed x half the grid step: real offsets fall between grid points, and fast tracks (the most informative) would otherwise fail everywhere. Consistent = passes at >= 10 frames and at half the spanned frames (median rule of notes #8).
+- Vote: each track of i spreads 1 over the offsets where it has a consistent partner, so along-epipolar tracks vote thinly with no threshold. Peak = offset; strength = peak / mean; associations = consistent pairs at the peak (many-to-many).
+- Track samples compared directly (exact at whole-frame offsets); splines kept for sub-frame refinement. Per-pair cache, key hash in the file name so other settings (grid test) do not overwrite it.
+- Check: 6 tuning cameras (14 pairs), 10 s, stride 2 (~5 min cold). Grid mismatch test: odd true offsets scanned on even offsets only (truth a full frame off the grid), allowance on and off, as a stand-in for sub-frame offsets.
+- Timing on 00_00-00_24 (10 s): 30 s at stride 1 (peak exact, strength 2.6), 17 s at stride 2 (1 frame off, 2.4).
+
+
 ## 8 - 2026-12-03: Step 3 tuning sweep and geometry-only ceiling
 - Transfer check off by default (`TRANSFER_TOLERANCE` None, code kept); `check_associations.py` reports the default only, with a two-panel matches figure (random sample, most votes).
 - New levers: `CONTRAST_THRESHOLD`, `CLAHE_CLIP` (descriptors only), `ratio` and `max_time_gap` on `associate_cameras`; `cache_dir` keeps sweep descriptors out of the full-window cache.

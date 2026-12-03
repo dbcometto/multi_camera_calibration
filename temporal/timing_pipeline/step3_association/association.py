@@ -1,44 +1,62 @@
-"""Step 3b: Association. Candidate track pairs across cameras, from appearance only.
+"""Step 3b: Association. Track pairs and each camera pair's time offset, from epipolar geometry alone.
 
-For each pair of cameras viewing within MAX_PAIR_ANGLE of each other:
+For each pair of cameras viewing within MAX_PAIR_ANGLE of each other, the pair offset
+delta = s_j - s_i is the one unknown: a point seen at local frame k in i is seen at k + delta
+in j. Every offset on a grid is tried (an exhaustive 1-D RANSAC):
 
-1. Each frame's keypoints in camera i are matched against camera j's keypoints
-   within max_time_gap of local time: the pair offset s_j - s_i is unknown but at
-   most 2 * max_offset, and a track may go MAX_DESCRIBE_GAP frames between descriptors.
-2. Lowe's ratio test, against the runner-up from the same frame of camera j as the
-   best match: the same point described again in other frames of j is no rival.
-3. A keypoint match pairs the tracks attached to its two keypoints whose offsets,
-   in keypoint units, agree within TRANSFER_TOLERANCE (None: every pair of them).
-4. A candidate track pair's votes are the keypoint matches behind it.
+1. Only moving tracks, on both sides: a static point agrees with every offset.
+2. At each tested delta and each evaluated frame k of i, every moving point of i is
+   tested against every moving point of j at k + delta: a pair passes if its symmetric
+   epipolar distance is under EPIPOLAR_TOLERANCE, plus j's speed x half the grid step
+   (a real offset falls between grid points, so a fast point can be that far off its line).
+3. A track pair is consistent at delta if it passes at MIN_OVERLAP frames or more, and at
+   least at half of the frames both tracks span (its median distance is under the tolerance).
+4. A track of i passes at delta if it has any consistent partner. Each track spreads one
+   vote evenly over the offsets where it passes: one that moves across the epipolar lines
+   votes sharply, one that moves along them passes almost everywhere and votes thinly.
+5. The peak of the votes is the pair offset; the consistent pairs there are the associations
+   (many-to-many: several tracks on one body part can pass).
 
-The candidates are many-to-many and permissive on purpose: Step 4 filters them by
-geometry and time, so a wrong candidate only costs it compute, while a missed one
-is lost for good.
-
-The epipolar helpers (fundamental_matrix, epipolar_distance) are here for the
-check script and for Step 4.
+Each pair's scan is cached in ASSOCIATION_CACHE_DIR.
 """
-from dataclasses import dataclass
-from itertools import combinations
+import hashlib
+import json
+import os
+from dataclasses import asdict, dataclass
 
 import numpy as np
 from tqdm import tqdm
 
-from temporal.timing_pipeline.step0_data.loader import Camera
-from temporal.timing_pipeline.step1_tracks.tracker import INDEX_DTYPE
-from temporal.timing_pipeline.step3_association.descriptors import Descriptors
+from temporal.timing_pipeline.step0_data.loader import CACHE_DIR, Camera
+from temporal.timing_pipeline.step1_tracks.tracker import INDEX_DTYPE, Tracks, TrackSettings, tracks_in_frames
+from temporal.timing_pipeline.step3_association.geometry import (
+    MAX_PAIR_ANGLE, MIN_MOTION, camera_pairs, epipolar_distance_table, fundamental_matrix, moving_track_ids)
 
 
 #========================================#
 # CONFIG
 #========================================#
 
-MAX_PAIR_ANGLE = 90.0           # deg between viewing directions; wider pairs see other surfaces (None = all)
+#----------# OFFSET GRID #----------#
+
 PAIR_OFFSET_SPAN = 2            # |s_j - s_i| is at most this many times the bound on each |s|
-RATIO = 0.9                     # Lowe's ratio test; permissive, as Step 4 filters
-TRANSFER_TOLERANCE = None       # keypoint sizes between the carried and the found offset (None = no check)
-                                # NOTE: off by default: at 1.0 it cut candidates ~2.7x but cost ~35% recall (notes #7)
-MIN_VOTES = 1                   # keypoint matches behind a candidate track pair
+GRID_STEP = 1                   # frames between tested pair offsets
+
+
+#----------# CONSISTENCY #----------#
+
+EPIPOLAR_TOLERANCE = 4.0        # px; correct static matches sit at a median 1.9 px (calibration noise)
+SPEED_ALLOWANCE = True          # add j's speed x GRID_STEP / 2 to the tolerance
+MIN_OVERLAP = 10                # frames of i a consistent pair must pass at (1/3 s)
+FRAME_STRIDE = 1                # frames of i between evaluated frames
+
+
+#----------# STORAGE #----------#
+
+ASSOCIATION_CACHE_DIR = os.path.join(CACHE_DIR, "associations")
+ASSOCIATION_CACHE_NAME = "{seq}_{cam_i}_{cam_j}_{key_hash}.npz"    # in ASSOCIATION_CACHE_DIR
+KEY_HASH_LENGTH = 10            # hex characters of the key's hash in the file name
+
 
 
 
@@ -49,15 +67,49 @@ MIN_VOTES = 1                   # keypoint matches behind a candidate track pair
 # DATA
 #========================================#
 
+@dataclass(frozen=True)
+class AssociationSettings:
+    """Every setting that changes a pair's scan, so also (with the tracks' key) the cache key. Defaults are CONFIG."""
+    offset_span: float = PAIR_OFFSET_SPAN
+    grid_step: int = GRID_STEP                          # frames
+    epipolar_tolerance: float = EPIPOLAR_TOLERANCE      # px
+    speed_allowance: bool = SPEED_ALLOWANCE
+    min_overlap: int = MIN_OVERLAP                      # frames
+    frame_stride: int = FRAME_STRIDE                    # frames
+    min_motion: float = MIN_MOTION                      # px
+
+
 @dataclass
-class PairCandidates:
-    """Candidate track pairs between two cameras, sorted by (track_i, track_j); many-to-many."""
+class PairOffset:
+    """One camera pair's scan: the votes at every tested offset, and the associations at the peak."""
     cam_i: str
     cam_j: str
-    track_i: np.ndarray                 # (C,) INDEX_DTYPE, track ids in camera i
-    track_j: np.ndarray                 # (C,) INDEX_DTYPE, track ids in camera j
-    votes: np.ndarray                   # (C,) keypoint matches behind each pair
-    n_keypoint_matches: int             # keypoint matches that passed the ratio test
+    fps: float                          # frames/s
+    offsets: np.ndarray                 # (D,) frames, tested pair offsets s_j - s_i
+    votes: np.ndarray                   # (D,) weighted votes (each voting track of i sums to 1)
+    n_moving_i: int                     # moving tracks of i in the scanned frames
+    n_moving_j: int                     # moving tracks of j in the scanned frames (with the offset margin)
+    track_i: np.ndarray                 # (A,) INDEX_DTYPE, associations at the peak: track ids in i
+    track_j: np.ndarray                 # (A,) INDEX_DTYPE, track ids in j
+    passes: np.ndarray                  # (A,) evaluated frames under the tolerance
+    overlap: np.ndarray                 # (A,) evaluated frames both tracks span
+
+    @property
+    def peak_frames(self) -> int:
+        """Pair offset with the most votes (frames)."""
+        return int(self.offsets[np.argmax(self.votes)])
+
+    @property
+    def peak(self) -> float:
+        """Pair offset with the most votes (s)."""
+        return self.peak_frames / self.fps
+
+    @property
+    def strength(self) -> float:
+        """Peak votes over the mean votes: 1 is flat, large is a clear peak."""
+        mean = float(np.mean(self.votes))
+        return float(np.max(self.votes)) / mean if mean > 0 else np.nan
+
 
 
 
@@ -65,154 +117,151 @@ class PairCandidates:
 
 
 #========================================#
-# GEOMETRY
+# SCAN
 #========================================#
 
-def viewing_angle(camera_i: Camera, camera_j: Camera) -> float:
-    """Angle between two cameras' optical axes (deg)."""
-    cosine = np.clip(camera_i.R[2] @ camera_j.R[2], -1.0, 1.0)     # R's last row is the optical axis
-    return float(np.degrees(np.arccos(cosine)))
+#----------# PIECES #----------#
+
+def offset_reach(max_offset: float, fps: float, settings: AssociationSettings) -> int:
+    """Largest |pair offset| tested (frames, before rounding to the grid): offset_span * max_offset."""
+    return int(np.ceil(settings.offset_span * max_offset * fps))
 
 
-def camera_pairs(cameras: dict[str, Camera], max_angle: float | None = MAX_PAIR_ANGLE) -> list[tuple[str, str]]:
-    """Camera pairs (i before j, in the order of `cameras`) viewing within max_angle (None = all)."""
-    return [(cam_i, cam_j) for cam_i, cam_j in combinations(cameras, 2)
-            if max_angle is None or viewing_angle(cameras[cam_i], cameras[cam_j]) <= max_angle]
+def offset_grid(max_offset: float, fps: float, settings: AssociationSettings) -> np.ndarray:
+    """Tested pair offsets (frames): multiples of the grid step within offset_reach."""
+    reach = offset_reach(max_offset, fps, settings) // settings.grid_step         # grid steps
+    return settings.grid_step * np.arange(-reach, reach + 1)
 
 
-def _skew(vector: np.ndarray) -> np.ndarray:
-    """Cross-product matrix: _skew(a) @ b == np.cross(a, b)."""
-    x, y, z = vector
-    return np.array([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]])
+def scan_frames(window: dict[str, int], max_offset: float, fps: float, settings: AssociationSettings,
+                n_frames: int | None = None) -> range:
+    """Local frames of camera i to scan, so that camera j has frames at every tested offset.
 
-
-def fundamental_matrix(camera_i: Camera, camera_j: Camera) -> np.ndarray:
-    """F with x_j^T F x_i = 0, for undistorted px (homogeneous) in cameras i and j."""
-    rotation = camera_j.R @ camera_i.R.T                            # camera i -> camera j
-    translation = camera_j.t - rotation @ camera_i.t                # cm, in camera j
-    essential = _skew(translation) @ rotation
-    return np.linalg.inv(camera_j.K).T @ essential @ np.linalg.inv(camera_i.K)
-
-
-def epipolar_distance(fundamental: np.ndarray, points_i: np.ndarray, points_j: np.ndarray) -> np.ndarray:
-    """Symmetric epipolar distance (px) of undistorted points (..., 2): mean of both point-to-line distances."""
-    homogeneous_i = np.concatenate([points_i, np.ones_like(points_i[..., :1])], axis=-1)
-    homogeneous_j = np.concatenate([points_j, np.ones_like(points_j[..., :1])], axis=-1)
-    lines_j = homogeneous_i @ fundamental.T                         # epipolar lines in camera j
-    lines_i = homogeneous_j @ fundamental                           # epipolar lines in camera i
-    algebraic = np.abs(np.sum(homogeneous_j * lines_j, axis=-1))    # same for both cameras
-    distance_j = algebraic / np.linalg.norm(lines_j[..., :2], axis=-1)
-    distance_i = algebraic / np.linalg.norm(lines_i[..., :2], axis=-1)
-    return (distance_i + distance_j) / 2
-
-
-def epipolar_distance_table(fundamental: np.ndarray, points_i: np.ndarray, points_j: np.ndarray) -> np.ndarray:
-    """Symmetric epipolar distance (px) of every point i (n_i, 2) against every point j (n_j, 2) -> (n_i, n_j).
-
-    Same distance as epipolar_distance, as a matrix product (no (n_i, n_j, 3) intermediates).
+    The range starts and ends offset_reach inside the track window. Starting at the window
+    start, negative offsets would compare i with frames before j's tracks begin, and positive
+    ones with frames where j has built up more tracks, so chance votes would grow with the
+    offset (notes #10). n_frames: how many from the start (None = all that fit).
     """
-    homogeneous_i = np.concatenate([points_i, np.ones((len(points_i), 1))], axis=1)
-    homogeneous_j = np.concatenate([points_j, np.ones((len(points_j), 1))], axis=1)
-    lines_j = homogeneous_i @ fundamental.T                         # (n_i, 3), epipolar lines in camera j
-    lines_i = homogeneous_j @ fundamental                           # (n_j, 3), epipolar lines in camera i
-    algebraic = np.abs(lines_j @ homogeneous_j.T)                   # (n_i, n_j)
-    distance_j = algebraic / np.linalg.norm(lines_j[:, :2], axis=1)[:, None]
-    distance_i = algebraic / np.linalg.norm(lines_i[:, :2], axis=1)[None, :]
-    return (distance_i + distance_j) / 2
+    reach = offset_reach(max_offset, fps, settings)                               # frames
+    first = window["skip"] + reach
+    end = window["skip"] + window["n"] - reach                                    # exclusive
+    return range(first, end if n_frames is None else min(first + n_frames, end))
 
 
+def sample_speeds(tracks: Tracks) -> np.ndarray:
+    """Speed (px/frame, undistorted) at every row: central difference within its track, one-sided at the ends."""
+    same_track = tracks.track_id[1:] == tracks.track_id[:-1]
+    index = np.arange(len(tracks.track_id))
+    after = np.where(np.append(same_track, False), index + 1, index)
+    before = np.where(np.insert(same_track, 0, False), index - 1, index)
+    points = tracks.xy_undistorted.astype(np.float64)
+    steps = np.maximum(tracks.k[after] - tracks.k[before], 1)                     # frames
+    return np.linalg.norm(points[after] - points[before], axis=1) / steps
 
 
+def _moving_rows_by_frame(tracks: Tracks, min_motion: float) -> tuple[np.ndarray, np.ndarray, int]:
+    """Moving rows sorted by frame, and where each frame's run starts -> (rows, run starts, first frame).
 
-
-#========================================#
-# MATCHING
-#========================================#
-
-def _match_frame(query: np.ndarray, candidates: np.ndarray, candidate_frames: np.ndarray,
-                 ratio: float) -> tuple[np.ndarray, np.ndarray]:
-    """Ratio-tested nearest neighbours of one frame's descriptors -> (query rows, candidate rows)."""
-    squared = (np.einsum("ij,ij->i", query, query)[:, None]
-               + np.einsum("ij,ij->i", candidates, candidates)[None, :] - 2 * query @ candidates.T)
-    distance = np.sqrt(np.maximum(squared, 0.0))
-    query_rows = np.arange(len(query))
-    best = np.argmin(distance, axis=1)
-
-    # The runner-up must come from the best match's frame; with none there, the match stands
-    same_frame = candidate_frames[None, :] == candidate_frames[best][:, None]
-    rivals = np.where(same_frame, distance, np.inf)
-    rivals[query_rows, best] = np.inf
-    accepted = distance[query_rows, best] < ratio * rivals.min(axis=1)
-    return query_rows[accepted], best[accepted]
-
-
-def match_keypoints(descriptors_i: Descriptors, descriptors_j: Descriptors, max_time_gap: float,
-                    ratio: float = RATIO) -> tuple[np.ndarray, np.ndarray]:
-    """Keypoint matches from camera i to camera j within max_time_gap (s) -> (rows in i, rows in j)."""
-    features_i = descriptors_i.descriptor.astype(np.float32)
-    features_j = descriptors_j.descriptor.astype(np.float32)
-    times_i, times_j = descriptors_i.times, descriptors_j.times     # s, both sorted
-    _, first_rows = np.unique(descriptors_i.k, return_index=True)
-    bounds = np.append(first_rows, len(descriptors_i.k))
-    rows_i, rows_j = [np.empty(0, dtype=int)], [np.empty(0, dtype=int)]
-
-    # One frame of camera i at a time, against camera j's keypoints near it in time
-    for start, end in zip(bounds[:-1], bounds[1:]):
-        window_start = np.searchsorted(times_j, times_i[start] - max_time_gap, side="left")
-        window_end = np.searchsorted(times_j, times_i[start] + max_time_gap, side="right")
-        if window_end > window_start:
-            query_rows, candidate_rows = _match_frame(
-                features_i[start:end], features_j[window_start:window_end],
-                descriptors_j.k[window_start:window_end], ratio)
-            rows_i.append(start + query_rows)
-            rows_j.append(window_start + candidate_rows)
-    return np.concatenate(rows_i), np.concatenate(rows_j)
-
-
-def expand_runs(starts: np.ndarray, counts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Every row of several runs (starts, counts) -> (which run each row is in, the row)."""
-    owner = np.repeat(np.arange(len(starts)), counts)
-    within = np.arange(len(owner)) - np.repeat(np.cumsum(counts) - counts, counts)
-    return owner, starts[owner] + within
-
-
-def _attachment_runs(descriptors: Descriptors, keypoint_rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """First attachment row and attachment count of each keypoint (attachments are sorted by keypoint)."""
-    starts = np.searchsorted(descriptors.keypoint_row, keypoint_rows, side="left")
-    ends = np.searchsorted(descriptors.keypoint_row, keypoint_rows, side="right")
-    return starts, ends - starts
-
-
-def transfer_tracks(descriptors_i: Descriptors, descriptors_j: Descriptors, rows_i: np.ndarray,
-                    rows_j: np.ndarray, transfer_tolerance: float | None = TRANSFER_TOLERANCE
-                    ) -> tuple[np.ndarray, np.ndarray]:
-    """Track pairs behind keypoint matches (rows_i, rows_j) -> (track ids in i, track ids in j), one per vote.
-
-    Offsets are in each keypoint's own frame, so for a true match they agree directly,
-    whatever the scale and rotation between the views. Each attachment in camera i
-    keeps the attachment in camera j with the nearest offset, if within
-    transfer_tolerance; with None, every pair of attachments is kept.
+    The rows of local frame k are rows[starts[k - first] : starts[k - first + 1]].
     """
-    # TODO: the transfer assumes the patch around the keypoint is similar (scale and rotation
-    # only) in both views. Strong perspective change, curved or non-rigid surfaces (people)
-    # break that; try an affine-adapted frame or a local homography if it costs recall
-    start_i, count_i = _attachment_runs(descriptors_i, rows_i)
-    start_j, count_j = _attachment_runs(descriptors_j, rows_j)
+    moving = np.flatnonzero(np.isin(tracks.track_id, moving_track_ids(tracks, min_motion)))
+    rows = moving[np.argsort(tracks.k[moving], kind="stable")]
+    first = int(tracks.k.min()) if len(tracks.k) > 0 else 0
+    frames = np.arange(first, int(tracks.k.max()) + 2 if len(tracks.k) > 0 else 1)
+    starts = np.searchsorted(tracks.k[rows], frames)
+    return rows, starts, first
 
-    # Every attachment of each i keypoint, against every attachment of its matched j keypoint
-    match, attachment_i = expand_runs(start_i, count_i)
-    pairing, attachment_j = expand_runs(start_j[match], count_j[match])
-    attachment_i = attachment_i[pairing]
-    keep = np.arange(len(pairing))
 
-    # Each i attachment keeps its nearest j attachment in offset, if close enough
-    if transfer_tolerance is not None:
-        mismatch = np.linalg.norm(descriptors_i.offset[attachment_i].astype(np.float64)
-                                  - descriptors_j.offset[attachment_j], axis=1)    # keypoint sizes
-        by_pairing = np.lexsort((mismatch, pairing))
-        nearest = by_pairing[np.unique(pairing[by_pairing], return_index=True)[1]]
-        keep = nearest[mismatch[nearest] <= transfer_tolerance]
-    return descriptors_i.track_id[attachment_i[keep]], descriptors_j.track_id[attachment_j[keep]]
+def _rows_at(rows: np.ndarray, starts: np.ndarray, first: int, k: int) -> np.ndarray:
+    """The rows (from _moving_rows_by_frame) at local frame k; none outside the tracks' frames."""
+    index = k - first
+    inside = 0 <= index < len(starts) - 1
+    return rows[starts[index]:starts[index + 1]] if inside else rows[:0]
+
+
+def _spans(tracks: Tracks) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Each track's id, first and last local frame (rows are sorted by track, then frame)."""
+    ids, first_rows, counts = np.unique(tracks.track_id, return_index=True, return_counts=True)
+    return ids, tracks.k[first_rows], tracks.k[first_rows + counts - 1]
+
+
+def _overlap(evaluated: np.ndarray, spans_i: tuple, spans_j: tuple, track_i: np.ndarray, track_j: np.ndarray,
+             delta: int) -> np.ndarray:
+    """Evaluated frames of i at which both tracks of each pair have samples, at offset delta (frames).
+
+    NOTE: from the track spans, so holes of up to MAX_BRIDGE bridged blank frames count as overlap.
+    """
+    ids_i, first_i, last_i = spans_i
+    ids_j, first_j, last_j = spans_j
+    index_i, index_j = np.searchsorted(ids_i, track_i), np.searchsorted(ids_j, track_j)
+    low = np.maximum(first_i[index_i], first_j[index_j] - delta)                  # local frames of i
+    high = np.minimum(last_i[index_i], last_j[index_j] - delta)
+    counts = np.searchsorted(evaluated, high, side="right") - np.searchsorted(evaluated, low, side="left")
+    return np.maximum(counts, 0)
+
+
+#----------# ONE PAIR #----------#
+
+def scan_pair(tracks_i: Tracks, tracks_j: Tracks, fundamental: np.ndarray, frames: range, max_offset: float,
+              settings: AssociationSettings = AssociationSettings()) -> PairOffset:
+    """Votes over the tested pair offsets, and the associations at the peak, for one camera pair.
+
+    frames: local frames of camera i to scan (see scan_frames); camera j is used within the
+    largest offset of them.
+    max_offset: bound on each camera's |s| (s).
+    """
+    offsets = offset_grid(max_offset, tracks_i.fps, settings)                      # frames
+    tracks_i = tracks_in_frames(tracks_i, frames.start, frames.stop - 1)
+    tracks_j = tracks_in_frames(tracks_j, frames.start + offsets[0], frames.stop - 1 + offsets[-1])
+    evaluated = np.arange(frames.start, frames.stop, settings.frame_stride)       # local frames of i
+
+    # Moving rows per frame, positions, and j's tolerance per row
+    rows_i, starts_i, first_i = _moving_rows_by_frame(tracks_i, settings.min_motion)
+    rows_j, starts_j, first_j = _moving_rows_by_frame(tracks_j, settings.min_motion)
+    points_i = tracks_i.xy_undistorted.astype(np.float64)
+    points_j = tracks_j.xy_undistorted.astype(np.float64)
+    tolerance_j = np.full(len(tracks_j.k), settings.epipolar_tolerance)            # px
+    if settings.speed_allowance:
+        tolerance_j += sample_speeds(tracks_j) * settings.grid_step / 2
+    spans_i, spans_j = _spans(tracks_i), _spans(tracks_j)
+    id_base = int(tracks_j.track_id.max()) + 1 if len(tracks_j.k) > 0 else 1      # packs a pair into one int
+
+    # One offset at a time, so memory holds one offset's passes
+    consistent = []                     # per offset: (track_i, track_j, passes, overlap) of its consistent pairs
+    for delta in tqdm(offsets, desc=f"Scanning {tracks_i.cam}-{tracks_j.cam}", unit=" offset", leave=False):
+        passing = [np.empty(0, np.int64)]
+        for k in evaluated:
+            frame_i = _rows_at(rows_i, starts_i, first_i, k)
+            frame_j = _rows_at(rows_j, starts_j, first_j, k + delta)
+            if len(frame_i) > 0 and len(frame_j) > 0:
+                distance = epipolar_distance_table(fundamental, points_i[frame_i], points_j[frame_j])  # px
+                row_a, row_b = np.nonzero(distance < tolerance_j[frame_j][None, :])
+                passing.append(tracks_i.track_id[frame_i[row_a]].astype(np.int64) * id_base
+                               + tracks_j.track_id[frame_j[row_b]])
+
+        # Consistent: passes at enough frames, and at half the frames both span (median under tolerance)
+        packed, passes = np.unique(np.concatenate(passing), return_counts=True)
+        track_i, track_j = packed // id_base, packed % id_base
+        overlap = _overlap(evaluated, spans_i, spans_j, track_i, track_j, int(delta))
+        keep = (passes * settings.frame_stride >= settings.min_overlap) & (2 * passes >= overlap)
+        consistent.append((track_i[keep], track_j[keep], passes[keep], overlap[keep]))
+
+    # Each track of i spreads one vote over the offsets where it has a consistent partner
+    voters = [np.unique(track_i) for track_i, _, _, _ in consistent]
+    voter_offset = np.repeat(np.arange(len(offsets)), [len(ids) for ids in voters])
+    _, voter_index, n_passed = np.unique(np.concatenate(voters), return_inverse=True, return_counts=True)
+    votes = np.bincount(voter_offset, weights=1.0 / n_passed[voter_index], minlength=len(offsets))
+
+    # Associations at the peak
+    # TODO: whole-frame peak only; refine to sub-frame with j's splines (evaluate at t + delta)
+    # TODO: many-to-many; choose one-to-one here or in the multi-view step
+    track_i, track_j, passes, overlap = consistent[int(np.argmax(votes))]
+    return PairOffset(cam_i=tracks_i.cam, cam_j=tracks_j.cam, fps=tracks_i.fps, offsets=offsets, votes=votes,
+                      n_moving_i=len(np.unique(tracks_i.track_id[rows_i])),
+                      n_moving_j=len(np.unique(tracks_j.track_id[rows_j])),
+                      track_i=track_i.astype(INDEX_DTYPE), track_j=track_j.astype(INDEX_DTYPE),
+                      passes=passes, overlap=overlap)
+
 
 
 
@@ -220,46 +269,71 @@ def transfer_tracks(descriptors_i: Descriptors, descriptors_j: Descriptors, rows
 
 
 #========================================#
-# PAIRS
+# CACHE
 #========================================#
 
-def default_time_gap(descriptors_i: Descriptors, descriptors_j: Descriptors, max_offset: float) -> float:
-    """Matching window (s): the largest pair offset, plus the longest a track goes between descriptors."""
-    largest_gap = max(descriptors_i.max_describe_gap, descriptors_j.max_describe_gap)   # frames
-    return PAIR_OFFSET_SPAN * max_offset + largest_gap / descriptors_i.fps
+def _cache_key(windows: tuple[dict[str, int], dict[str, int]], frames: range, max_offset: float,
+               track_settings: TrackSettings, settings: AssociationSettings) -> str:
+    """Everything a cached scan depends on, as one comparable string."""
+    # NOTE: the scan code itself is not in the key: clear the cache after changing it
+    return json.dumps(dict(windows=windows, frames=[frames.start, frames.stop], max_offset=max_offset,
+                           track_settings=asdict(track_settings), settings=asdict(settings)), sort_keys=True)
 
 
-def associate_pair(descriptors_i: Descriptors, descriptors_j: Descriptors, max_offset: float,
-                   transfer_tolerance: float | None = TRANSFER_TOLERANCE, ratio: float = RATIO,
-                   max_time_gap: float | None = None) -> PairCandidates:
-    """Candidate track pairs between two cameras, from their descriptors; max_offset bounds each |s| (s).
+def cached_scan_pair(seq: str, tracks_i: Tracks, tracks_j: Tracks, fundamental: np.ndarray,
+                     windows: tuple[dict[str, int], dict[str, int]], frames: range, max_offset: float,
+                     track_settings: TrackSettings, settings: AssociationSettings = AssociationSettings(),
+                     use_cache: bool = True) -> tuple[PairOffset, bool]:
+    """scan_pair, reused from ASSOCIATION_CACHE_DIR when the key matches -> (PairOffset, from_cache).
 
-    max_time_gap: matching window (s); None = default_time_gap.
+    windows: the two cameras' track windows (part of the key). One file per key (its hash is in
+    the name), so scans with other settings, such as the check script's grid test, do not
+    overwrite each other.
     """
-    if max_time_gap is None:
-        max_time_gap = default_time_gap(descriptors_i, descriptors_j, max_offset)
-    rows_i, rows_j = match_keypoints(descriptors_i, descriptors_j, max_time_gap, ratio)
-    track_i, track_j = transfer_tracks(descriptors_i, descriptors_j, rows_i, rows_j, transfer_tolerance)
+    key = _cache_key(windows, frames, max_offset, track_settings, settings)
+    key_hash = hashlib.sha1(key.encode()).hexdigest()[:KEY_HASH_LENGTH]
+    path = os.path.join(ASSOCIATION_CACHE_DIR, ASSOCIATION_CACHE_NAME.format(
+        seq=seq, cam_i=tracks_i.cam, cam_j=tracks_j.cam, key_hash=key_hash))
+    pair_offset = None
+    if use_cache and os.path.exists(path):
+        with np.load(path) as stored:
+            if str(stored["key"]) == key:
+                pair_offset = PairOffset(
+                    cam_i=str(stored["cam_i"]), cam_j=str(stored["cam_j"]), fps=float(stored["fps"]),
+                    offsets=stored["offsets"], votes=stored["votes"], n_moving_i=int(stored["n_moving_i"]),
+                    n_moving_j=int(stored["n_moving_j"]), track_i=stored["track_i"], track_j=stored["track_j"],
+                    passes=stored["passes"], overlap=stored["overlap"])
+    from_cache = pair_offset is not None
+    if not from_cache:
+        pair_offset = scan_pair(tracks_i, tracks_j, fundamental, frames, max_offset, settings)
+        os.makedirs(ASSOCIATION_CACHE_DIR, exist_ok=True)
+        np.savez_compressed(path, key=key, **asdict(pair_offset))
+    return pair_offset, from_cache
 
-    # One vote per keypoint match: a track attaches to at most one keypoint per frame
-    pairs, votes = np.unique(np.stack([track_i, track_j], axis=1).reshape(-1, 2), axis=0,
-                             return_counts=True)
-    enough = votes >= MIN_VOTES
-    return PairCandidates(cam_i=descriptors_i.cam, cam_j=descriptors_j.cam,
-                          track_i=pairs[enough, 0].astype(INDEX_DTYPE),
-                          track_j=pairs[enough, 1].astype(INDEX_DTYPE),
-                          votes=votes[enough], n_keypoint_matches=len(rows_i))
 
 
-def associate_cameras(cameras: dict[str, Camera], descriptors: dict[str, Descriptors], max_offset: float,
-                      max_pair_angle: float | None = MAX_PAIR_ANGLE,
-                      transfer_tolerance: float | None = TRANSFER_TOLERANCE, ratio: float = RATIO,
-                      max_time_gap: float | None = None) -> dict[tuple[str, str], PairCandidates]:
-    """Candidate track pairs for every camera pair within max_pair_angle -> {(cam_i, cam_j): PairCandidates}.
 
-    Only cameras in `descriptors` are paired; max_time_gap None = default_time_gap.
+
+
+
+#========================================#
+# ALL PAIRS
+#========================================#
+
+def associate_cameras(seq: str, cameras: dict[str, Camera], tracks: dict[str, Tracks],
+                      windows: dict[str, dict[str, int]], frames: range, max_offset: float,
+                      track_settings: TrackSettings, max_pair_angle: float | None = MAX_PAIR_ANGLE,
+                      settings: AssociationSettings = AssociationSettings(), use_cache: bool = True
+                      ) -> tuple[dict[tuple[str, str], PairOffset], dict[tuple[str, str], bool]]:
+    """Scan every camera pair within max_pair_angle -> ({(cam_i, cam_j): PairOffset}, {pair: from_cache}).
+
+    Only cameras in `tracks` are paired. frames: local frames of each camera i to scan, from
+    scan_frames (the window start is the same local time for every camera, so the same frame numbers).
     """
-    pairs = camera_pairs({cam: cameras[cam] for cam in descriptors}, max_pair_angle)
-    return {(cam_i, cam_j): associate_pair(descriptors[cam_i], descriptors[cam_j], max_offset,
-                                           transfer_tolerance, ratio, max_time_gap)
-            for cam_i, cam_j in tqdm(pairs, desc="Associating pairs", unit=" pair", leave=False)}
+    pairs = camera_pairs({cam: cameras[cam] for cam in tracks}, max_pair_angle)
+    results, from_cache = {}, {}
+    for cam_i, cam_j in tqdm(pairs, desc="Scanning pairs", unit=" pair", leave=False):
+        results[(cam_i, cam_j)], from_cache[(cam_i, cam_j)] = cached_scan_pair(
+            seq, tracks[cam_i], tracks[cam_j], fundamental_matrix(cameras[cam_i], cameras[cam_j]),
+            (windows[cam_i], windows[cam_j]), frames, max_offset, track_settings, settings, use_cache)
+    return results, from_cache

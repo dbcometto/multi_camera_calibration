@@ -22,21 +22,22 @@ temporal/
     step1_tracks/tracker.py  KLT tracks per camera, track cache
     step2_splines/splines.py least-squares cubic B-spline per track, vectorised evaluation
     step3_association/
-      descriptors.py         SIFT keypoints attached to tracks, per camera, descriptor cache
-      association.py         candidate track pairs per camera pair; F and epipolar distance
+      geometry.py            camera pairs, F, epipolar distances, moving tracks
+      association.py         per camera pair: offset scan, votes, peak, associations; scan cache
+    _archive_step3_sift/     frozen appearance-only Step 3 (SIFT), to delete if not needed
     plots.py                 figure style (independent of pipeline/)
   scripts/
     check_data.py            load checks + offset alignment figure
     check_tracks.py          track stats + overlay and coverage figures
     check_splines.py         spline fit and held-out errors + example figure
-    check_associations.py    descriptor coverage, candidate recall vs truth + recall and match figures
-    tune_associations.py     Step 3 sweep on a fast subset: geometry-only recall ceiling + Pareto table
+    check_associations.py    pair offsets vs truth, grid mismatch test + vote-curve figure
     helpers/                 everything but each script's run steps, split by kind:
       run_config.py            shared run settings and arguments, setup_run / track_run, report_to_file
-      analysis.py              computations (motion signal, track summaries, held-out test)
+      analysis.py              computations (motion signal, track summaries, held-out test, peak checks)
       reports.py               printouts
       figures.py               figures and their constants
-  cache/                     gitignored: probes.json, tracks/ and descriptors/<seq>_<cam>.npz, tuning/ (sweep)
+    _archive_step3_sift/     frozen SIFT check and tuning scripts with their helpers
+  cache/                     gitignored: probes.json, tracks/<seq>_<cam>.npz, associations/ (per pair and settings)
   results/                   figures and printed reports (.txt)
   docs/                      spec, notes, roadmap, style, process
 ```
@@ -91,35 +92,31 @@ Offset injection: camera c's local frame 0 is file frame `start_c`, so local fra
 - Stored as one cubic per interval (Taylor coefficients at its start); the interval holding `t` is `floor((t - t_first) / interval)`, then Horner.
 
 
-## Step 3: Association (`descriptors.py`, `association.py`)
-Appearance only: candidate track pairs, many-to-many and permissive (Step 4 filters by geometry and time).
+## Step 3: Association and pair offsets (`geometry.py`, `association.py`)
+Epipolar geometry only: per camera pair, an exhaustive 1-D search (RANSAC with one unknown) for the pair offset `delta = s_j - s_i` (frames; local frame k in i is k + delta in j).
 
 | Function / class | Returns / does |
 |---|---|
-| `DescriptorSettings` | every description setting (defaults = CONFIG); with `TrackSettings`, the cache key |
-| `Descriptors` | one camera: keypoints `k, xy, size, angle, descriptor` (sorted by `k`) and attachments `keypoint_row, track_id, offset` (sorted by keypoint) |
-| `describe_camera(path, tracks, window, settings)` | one decode pass: per-track triggers, SIFT on stride frames, attach tracks to keypoints |
-| `describe_cameras(seq, paths, tracks, windows, track_settings, settings, use_cache, cache_dir)` | `({cam: Descriptors}, {cam: from_cache})`, one process per camera, cached in `cache_dir` (default `cache/descriptors/`) |
-| `camera_pairs(cameras, max_angle)` | pairs `i < j` whose optical axes are within `MAX_PAIR_ANGLE` (90 deg: 41 of 66) |
-| `match_keypoints(descriptors_i, descriptors_j, max_time_gap)` | ratio-tested matches between keypoints within `max_time_gap` of local time |
-| `transfer_tracks(...)` | track pairs behind keypoint matches, via the offsets in each keypoint's frame |
-| `associate_cameras(cameras, descriptors, max_offset, max_pair_angle, transfer_tolerance, ratio, max_time_gap)` | `{(cam_i, cam_j): PairCandidates(track_i, track_j, votes, n_keypoint_matches)}` over the cameras in `descriptors` |
+| `camera_pairs(cameras, max_angle)` | pairs `i < j` whose optical axes are within `MAX_PAIR_ANGLE` (90 deg: 41 of 66; None = all) |
 | `fundamental_matrix`, `epipolar_distance`, `epipolar_distance_table` | F for undistorted px (`x_j^T F x_i = 0`); symmetric point-to-line distance (px), paired or all-against-all |
+| `moving_track_ids(tracks, min_motion)` | tracks whose bounding-box diagonal is >= `MIN_MOTION` (10 px) |
+| `AssociationSettings` | every scan setting (defaults = CONFIG); with the windows, frames, max offset and `TrackSettings`, the cache key |
+| `scan_pair(tracks_i, tracks_j, fundamental, frames, max_offset, settings)` | `PairOffset(offsets, votes, n_moving_i, n_moving_j, track_i, track_j, passes, overlap)`; properties `peak_frames`, `peak` (s), `strength` |
+| `cached_scan_pair(...)` | `(PairOffset, from_cache)`; `cache/associations/<seq>_<cam_i>_<cam_j>_<key hash>.npz`, one file per settings |
+| `associate_cameras(seq, cameras, tracks, windows, frames, max_offset, track_settings, max_pair_angle, settings, use_cache)` | `({pair: PairOffset}, {pair: from_cache})` over the cameras in `tracks` |
 
-- A track asks for a descriptor at its first sample, after moving `DESCRIBE_DISTANCE` (20 px), or after `MAX_DESCRIBE_GAP` (30 frames). SIFT runs every `DETECT_STRIDE` (5) frames on frames shrunk by `DOWNSCALE` (2), with `CONTRAST_THRESHOLD` (0.04) and optional CLAHE (`CLAHE_CLIP`, off), only if a track asks; a request waits for the next stride frame.
-- Each asking track attaches to the keypoint nearest in keypoint sizes, within `ATTACH_RADIUS` (1 size); an unattached track asks again. The offset is stored in the keypoint's frame (rotated by -angle, divided by size), so rotation and scale between views cancel.
-- Matching: each stride frame of i against j's keypoints within `2 * max_offset + MAX_DESCRIBE_GAP / fps`; Lowe's ratio (`RATIO` 0.9) against the runner-up from the best match's own frame.
-- Transfer: by default (`TRANSFER_TOLERANCE` None) every attachment of the i keypoint pairs with every attachment of the j keypoint; with a tolerance (keypoint sizes), each i attachment takes only the j attachment with the nearest offset. Votes = keypoint matches per track pair; `MIN_VOTES` 1.
-- Tuning (`tune_associations.py`): 6 cameras, first 10 s, one lever at a time; a geometry-only oracle (every moving track of i against every track of j at the injected offset) gives the recall ceiling, with candidates per moving track and recall against j's moving tracks as checks for accidental passes.
-- The check script judges candidates against the injected offsets: consistent = median epipolar distance under 4 px; recall = share of camera i's moving tracks with a consistent candidate (relative: includes tracks j cannot see).
-
-
-Status: on the tuning subset, recall is 3.9% against a geometry-only ceiling of 58-68% (notes #8); Step 3 is being reworked into a geometry-led association merged with Step 4.
+- Grid: multiples of `GRID_STEP` (1 frame) within `offset_reach` = `PAIR_OFFSET_SPAN * max_offset` (60 frames: 121 offsets). Camera i is scanned over `frames` (every `FRAME_STRIDE`-th), camera j within the reach of them; moving tracks only, on both sides.
+- `scan_frames(window, max_offset, fps, settings, n_frames)`: i's frames start and end `offset_reach` inside the track window, so j has frames at every tested offset (from the window start, chance votes grew with the offset).
+- Pass: symmetric epipolar distance under `EPIPOLAR_TOLERANCE` (4 px) + j's speed x `GRID_STEP` / 2 (`SPEED_ALLOWANCE`; a real offset falls between grid points). Consistent at delta: passes at >= `MIN_OVERLAP` (10) frames and at half the frames both tracks span (median under tolerance).
+- Votes: each moving track of i spreads one vote over the offsets where it has a consistent partner (along-epipolar motion votes thinly). Peak = pair offset; strength = peak / mean votes; the consistent pairs at the peak are the associations (many-to-many).
+- Track samples are compared directly (whole-frame offsets); splines are not used yet.
+- Check (`check_associations.py`): 6 cameras (14 pairs), 10 s from `scan_frames`, stride 2 (~2 min cold); peak vs injected offset, strength, runner-up (strongest offset > 3 frames from the peak), moving-track counts; grid mismatch test: odd true offsets scanned on even offsets only, speed allowance on and off.
+- Status: 9/14 pairs exact, 12/14 within 1 frame; weak pairs (camera 00_02) can fail on a tilted vote floor (open item), left for Step 4 to reject.
+- The appearance-only Step 3 (SIFT, 3.9% recall against a 58-68% geometry ceiling, notes #8) is frozen in `_archive_step3_sift/`.
 
 
 ## Planned steps (see `docs/roadmap.md`)
-- Step 3 + 4 rework: geometry-led association inside the offset scan (appearance optional)
-- Step 4: pairwise offset vote, inliers, one-to-one, sub-frame refinement
-- Step 5: least squares for offsets (`s_0 = 0`)
-- Step 6: multi-view groups (union-find)
-- Step 7: bundle adjustment of 3D splines + offsets
+- Step 3 follow-ups: sub-frame refinement (splines), one-to-one choice, full window and 12 cameras
+- Step 4 (next): robust least squares for offsets from the pair peaks (`delta_ij = s_j - s_i`, `s_0 = 0`); initialises Step 6
+- Step 5: multi-view groups (union-find)
+- Step 6: bundle adjustment of 3D splines + offsets
