@@ -1,0 +1,104 @@
+Cameras:
+  00_00  pose=ground_truth  centre=( -278.0,  -152.1,   -13.8) cm
+  00_01  pose=ground_truth  centre=(  204.5,  -312.7,   -11.6) cm
+  00_02  pose=ground_truth  centre=(  -48.2,  -339.2,   183.7) cm
+  00_03  pose=ground_truth  centre=(  204.4,  -151.4,   176.7) cm
+  00_04  pose=ground_truth  centre=(  153.7,  -339.7,   100.0) cm
+  00_07  pose=ground_truth  centre=(   73.2,  -312.4,   198.6) cm
+  00_13  pose=ground_truth  centre=( -190.1,  -339.5,    18.3) cm
+  00_18  pose=ground_truth  centre=(  234.5,  -239.2,    86.1) cm
+  00_21  pose=ground_truth  centre=( -247.2,  -239.8,    76.0) cm
+  00_24  pose=ground_truth  centre=( -259.0,  -119.7,   106.0) cm
+  00_28  pose=ground_truth  centre=( -166.7,  -312.4,   138.4) cm
+  00_29  pose=ground_truth  centre=( -237.7,  -197.7,  -128.5) cm
+
+Videos (frame counts are decoded once, then cached in temporal/cache):
+  00_00  29.970 fps  1920x1080  1639 frames (54.7 s)
+  00_01  29.970 fps  1920x1080  1647 frames (55.0 s)
+  00_02  29.970 fps  1920x1080  1948 frames (65.0 s)
+  00_03  29.970 fps  1920x1080  1648 frames (55.0 s)
+  00_04  29.970 fps  1920x1080  1904 frames (63.5 s)
+  00_07  29.970 fps  1920x1080  1654 frames (55.2 s)
+  00_13  29.970 fps  1920x1080  1880 frames (62.7 s)
+  00_18  29.970 fps  1920x1080  1684 frames (56.2 s)
+  00_21  29.970 fps  1920x1080  1765 frames (58.9 s)
+  00_24  29.970 fps  1920x1080  1623 frames (54.2 s)
+  00_28  29.970 fps  1920x1080  1648 frames (55.0 s)
+  00_29  29.970 fps  1920x1080  1562 frames (52.1 s)
+  checks passed; common window = 1560 frames (52.1 s)
+
+Injected offsets (local_time = true_time + s), window 1.00-51.42 s local time:
+  00_00  s=   +0.0 ms  start=  +0  file frames 30-1540
+  00_01  s= -467.1 ms  start= +14  file frames 44-1554
+  00_02  s= -467.1 ms  start= +14  file frames 44-1554
+  00_03  s= +200.2 ms  start=  -6  file frames 24-1534
+  00_04  s= -634.0 ms  start= +19  file frames 49-1559
+  00_07  s= +333.7 ms  start= -10  file frames 20-1530
+  00_13  s= +433.8 ms  start= -13  file frames 17-1527
+  00_18  s= -567.2 ms  start= +17  file frames 47-1557
+  00_21  s= +967.6 ms  start= -29  file frames 1-1511
+  00_24  s= -200.2 ms  start=  +6  file frames 36-1546
+  00_28  s= -166.8 ms  start=  +5  file frames 35-1545
+  00_29  s= +567.2 ms  start= -17  file frames 13-1523
+
+Tracking (one process per camera; cached in temporal/cache)...
+
+Tracks per camera (length in observations; blank runs over 2 frames cut every track):
+  00_00   14403 tracks   1540422 obs  length median    24 max  1511  rejected  17265  blanks   0  runs cut  0  (cached)
+  00_01    6018 tracks   1175736 obs  length median    38 max  1511  rejected   6480  blanks   0  runs cut  0  (cached)
+  00_02   11260 tracks   1311305 obs  length median     9 max  1511  rejected  12181  blanks   0  runs cut  0  (cached)
+  00_03    9700 tracks   1905931 obs  length median    42 max  1511  rejected  10692  blanks   0  runs cut  0  (cached)
+  00_04    8172 tracks    785863 obs  length median    15 max  1241  rejected   8521  blanks   6  runs cut  1  (cached)
+  00_07    7081 tracks   1321892 obs  length median    48 max  1211  rejected   6284  blanks   5  runs cut  1  (cached)
+  00_13   14614 tracks   1770991 obs  length median    19 max  1511  rejected  15933  blanks   0  runs cut  0  (cached)
+  00_18   10497 tracks   1435244 obs  length median    47 max   857  rejected  10948  blanks  28  runs cut  1  (cached)
+  00_21   11962 tracks   1984838 obs  length median    37 max  1511  rejected  13538  blanks   0  runs cut  0  (cached)
+  00_24   12060 tracks   1821610 obs  length median    31 max  1511  rejected  14707  blanks   0  runs cut  0  (cached)
+  00_28    9441 tracks   1596517 obs  length median    20 max  1511  rejected  10344  blanks   0  runs cut  0  (cached)
+  00_29    9886 tracks   1272839 obs  length median    18 max  1511  rejected  11873  blanks   0  runs cut  0  (cached)
+
+Subset: 6 cameras, 10.01 s (300 frames) from local frame 90 (60 frames into the window)
+
+Scanned 14 camera pairs in 0 s
+
+Pairwise offsets (every moving track of i against every moving track of j at each offset; passes under 4 px + j's speed x 0.5 frame;
+  consistent = passes at >= 10 frames and at half the frames both span; every 2 frame(s) of i evaluated; offsets in frames, s_j - s_i).
+  strength = peak votes / mean votes (1 = flat).  runner-up = the second local peak (none within 3 frames of a stronger one), and its votes as a share of the peak's.
+  moving = tracks moving >= 10 px in the scanned frames: a busier pair has more accidental passes, so a higher floor.
+  pair         angle  moving i  moving j   true   peak  error  strength   runner-up  associations
+  00_00-00_02    87d      2280       823    -14    -14     +0       3.5    -5  52%          2894  (cached)
+  00_00-00_13    51d      2280      1292    +13    +13     +0       3.2   +39  66%          8043  (cached)
+  00_00-00_21    32d      2280      1327    +29    +28     -1       4.4   +40  37%          6276  (cached)
+  00_00-00_24    32d      2280      1970     -6     -6     +0       3.5   +18  38%          7478  (cached)
+  00_00-00_29    21d      2280      1418    +17    +17     +0       4.3   +36  49%          6405  (cached)
+  00_02-00_13    42d       615      1292    +27    +60    +33       2.0   +28  98%          1230  (cached)
+  00_02-00_21    55d       615      1327    +43    +50     +7       2.3   +58  90%          1444  (cached)
+  00_02-00_24    75d       615      1970     +8     +8     +0       2.3   +17  63%          2847  (cached)
+  00_13-00_21    26d      1008      1327    +16    +16     +0       3.6   -35  27%          5810  (cached)
+  00_13-00_24    57d      1008      1970    -19    -19     +0       3.3   +60  32%          5654  (cached)
+  00_13-00_29    56d      1008      1418     +4     +5     +1       2.6   +59  52%          3981  (cached)
+  00_21-00_24    31d      1104      1970    -35    -35     +0       3.3   -44  46%          6520  (cached)
+  00_21-00_29    47d      1104      1418    -12    -11     +1       2.4    -4  72%          2647  (cached)
+  00_24-00_29    52d      1642      1418    +23    +23     +0       2.3   +17  59%          3523  (cached)
+  9 of 14 pairs exact, 12 within 1 frame
+
+Grid mismatch test in 0 s
+
+Grid mismatch test (pairs with an odd true offset; on even offsets only, the truth sits a full frame from the nearest grid point,
+  harsher than the half-frame worst case of a real 1-frame grid; with even offsets, an error of +/-1 frame is the best possible):
+  pair          true  grid                    peak  error  strength
+  00_00-00_13    +13  1-frame grid             +13     +0       3.2
+                      even, speed allowance    +14     +1       2.7
+                      even, no allowance       +14     +1       4.8
+  00_00-00_21    +29  1-frame grid             +28     -1       4.4
+                      even, speed allowance    +28     -1       3.2
+                      even, no allowance       +30     +1       6.4
+  00_00-00_29    +17  1-frame grid             +17     +0       4.3
+                      even, speed allowance    +18     +1       2.8
+                      even, no allowance       +18     +1       4.9
+
+Figures:
+  saved c:\workspace\multi_camera_calibration\temporal\results\check_associations_curves.png
+
+Done in 10 s
+  report saved to c:\workspace\multi_camera_calibration\temporal\results\check_associations.txt
