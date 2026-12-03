@@ -1,6 +1,9 @@
 # Temporal Pipeline Description
+*For human use only*
 
 The idea is to fit 2D splines to feature tracks in each camera feed, and compare them across cameras to calculate the timing offset.
+
+*Design Philosophy*: Stateless functions, with the state maintained by the script.
 
 
 ## Overview
@@ -23,9 +26,12 @@ The idea is to fit 2D splines to feature tracks in each camera feed, and compare
 - Known intrinsics
 - Some motion in rig or scene
 
-
 **Flexibility**:
 - Stationary or moving rig, moving or stationary scene (respectively)
+
+**Offset Modeling**:
+
+Currently done with a gaussian distribution, rounded to the nearest whole frame, held constant per camera.  Represented as $t_\text{local} = t_\text{true} + \Delta t$.
 
 
 
