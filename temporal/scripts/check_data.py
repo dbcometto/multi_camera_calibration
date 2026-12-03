@@ -24,9 +24,10 @@ from tqdm import tqdm
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", ".."))
 
+from temporal.scripts.run_config import add_run_arguments, report_to_file, window_start  # noqa: E402
 from temporal.timing_pipeline.plots import ACCENT, MUTED, TRACE, style  # noqa: E402
 from temporal.timing_pipeline.step0_data.loader import (  # noqa: E402
-    MS_PER_S, SEQ, Camera, VideoInfo, check_videos, draw_offsets, frame_windows, is_blank,
+    MS_PER_S, Camera, VideoInfo, check_videos, draw_offsets, frame_windows, is_blank,
     iter_frames, load_calibration, probe_video, undistort_points, video_path)
 
 
@@ -36,17 +37,13 @@ from temporal.timing_pipeline.step0_data.loader import (  # noqa: E402
 
 #===============# RUN #===============#
 
-CAMS = ["00_00", "00_01", "00_02", "00_03", "00_04", "00_07",
-        "00_13", "00_18", "00_21", "00_24", "00_28", "00_29"]   # the first is the reference (s = 0)
-OFFSET_STD = 0.5            # s
-SEED = 20250530
-MAX_OFFSET = 1.0            # s; hard bound on |s|
-WINDOW_START = None         # s of local time; None = MAX_OFFSET, so every camera fits
+# NOTE: cameras, offsets and the window start are shared with the other scripts (run_config.py)
 DURATION = 10.0             # s
 MOTION_SCALE = 0.25         # image scale before frame differencing (speed, and less noise)
 N_UNDISTORT_REPORT = 3      # cameras shown in the undistortion report
 RESULTS_DIR = os.path.join(HERE, "..", "results")
 FIGURE_NAME = "check_data.png"
+REPORT_NAME = "check_data.txt"      # copy of everything printed
 
 
 
@@ -208,7 +205,7 @@ def report_cameras(seq: str, cams: list[str]) -> dict[str, Camera]:
 
 def probe_videos(paths: dict[str, str]) -> dict[str, VideoInfo]:
     """Probe every video (decoded once, then cached) and print a table."""
-    print("\nVideos (frame counts are decoded once, then cached next to each video):")
+    print("\nVideos (frame counts are decoded once, then cached in temporal/cache):")
     infos = {cam: probe_video(path, progress=True)
              for cam, path in tqdm(paths.items(), desc="Probing videos", unit=" cam", leave=False)}
     for cam, info in infos.items():
@@ -250,23 +247,25 @@ def report_undistortion(cameras: list[Camera], infos: dict[str, VideoInfo]) -> N
 #========================================#
 
 def parse_args() -> argparse.Namespace:
-    """Command-line options; every default comes from CONFIG."""
+    """Command-line options; every default comes from CONFIG or run_config."""
     parser = argparse.ArgumentParser()
-    parser.add_argument("--seq", default=SEQ)
-    parser.add_argument("--cams", nargs="+", default=CAMS, help="first camera is the reference")
-    parser.add_argument("--std", type=float, default=OFFSET_STD, help="offset std (s)")
-    parser.add_argument("--seed", type=int, default=SEED)
-    parser.add_argument("--max-offset", type=float, default=MAX_OFFSET, help="largest |offset| (s)")
-    parser.add_argument("--start", type=float, default=WINDOW_START,
-                        help="window start, local time (s); default = --max-offset so every camera fits")
+    add_run_arguments(parser)
     parser.add_argument("--duration", type=float, default=DURATION, help="window length (s)")
     return parser.parse_args()
 
 
 def main() -> None:
-    """Run the load checks, inject offsets, and save the alignment figure."""
+    """Run the check, printing to the terminal and to the report file."""
     args = parse_args()
-    start_time = args.max_offset if args.start is None else args.start     # s
+    report_path = os.path.join(RESULTS_DIR, REPORT_NAME)
+    with report_to_file(report_path):
+        run(args)
+        print(f"  report saved to {os.path.normpath(report_path)}")
+
+
+def run(args: argparse.Namespace) -> None:
+    """Run the load checks, inject offsets, and save the alignment figure."""
+    start_time = window_start(args)     # s
     run_start = time.time()
 
     # Cameras and videos

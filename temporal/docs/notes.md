@@ -2,6 +2,20 @@
 *Written by Claude*
 
 
+## 5 - 2026-12-03: Step 1 KLT tracks
+- Every track is kept, static ones included (anchors for bundle adjustment, and for matching non-overlapping views on a moving rig). No motion filter; `MIN_TRACK_LENGTH = 2`.
+- Blank frames are bridged: the next good frame is tracked from the last good one, and the track keeps its id.
+- Shi-Tomasi top-up every 5 good frames, masked around live tracks; forward–backward check at 0.5 px; out-of-image points end.
+- Integer `DOWNSCALE`, default 2 (full res took 11 min cold). Positions are always full-res px (pixel-centre aligned). Half res finds fewer corners (~500–1300 live vs ~2000).
+- Flat-column `Tracks` per camera (int32/float32; LK is float32 anyway), compressed in `temporal/cache/tracks/<seq>_<cam>.npz`: 10–23 MB each, was 120–140 MB. Reused only if the window, fps and every setting match (the code is not in the key).
+- One process per camera, each with its own frame bar and one OpenCV thread: OpenCV's default threads in every worker oversubscribed the CPU (~4× slower). The pool is still limited by the 4-core laptop CPU (~2× over one process).
+- Prebuilt LK pyramids are not possible: OpenCV's Python `calcOpticalFlowPyrLK` only accepts images. Pyramids are ~30% of LK time.
+- Probe caches merged into `temporal/cache/probes.json` (gitignored); the old `<video>.probe.json` files were deleted.
+- Shared run settings moved to `scripts/run_config.py`, so `check_data.py` and `check_tracks.py` always use the same offsets.
+- Both check scripts also save their printout to `results/<script>.txt` (`report_to_file`, stdout only, so no tqdm bars).
+- Findings: tracks follow people, static dome corners stay as dots; 00_18 has a 28-frame blank run (~1 s) and most tracks survive the bridge.
+
+
 ## 4 - 2026-12-03: Restyle to `style.md`
 - Config is Python constants in a CONFIG section at the top of each file (no YAML); `check_data.py` CLI defaults read from it.
 - Rule 18 (tagged debug prints) does not apply to this project.

@@ -39,7 +39,8 @@ from tqdm import tqdm
 
 SEQ = "171026_pose1"
 DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "data"))
-PROBE_CACHE_SUFFIX = ".probe.json"      # frame-count cache, stored next to each video
+CACHE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "cache"))  # temporal/cache, gitignored
+PROBE_CACHE_FILE = "probes.json"        # one frame-count cache for every video, in CACHE_DIR
 
 
 #----------# CHECKS #----------#
@@ -188,17 +189,40 @@ def _decode_and_count(path: str, progress: bool) -> VideoInfo:
     return VideoInfo(fps, width, height, k, pos_msec)
 
 
-def _read_probe_cache(cache_path: str, file_id: dict) -> VideoInfo | None:
-    """Cached VideoInfo, or None if there is no cache or the video has changed."""
-    info = None
+def _probe_key(path: str) -> str:
+    """A video's entry name in the probe cache: its path relative to DATA_DIR."""
+    return os.path.relpath(path, DATA_DIR).replace(os.sep, "/")
+
+
+def _load_probe_cache() -> dict:
+    """The whole probe cache {video key: dict(file, info)}, or {} if there is none yet."""
+    cache_path = os.path.join(CACHE_DIR, PROBE_CACHE_FILE)
+    entries = {}
     if os.path.exists(cache_path):
         with open(cache_path) as file:
-            cached = json.load(file)
-        if cached["file"] == file_id:
-            fields = cached["info"]
-            fields["pos_msec"] = [tuple(sample) for sample in fields["pos_msec"]]  # JSON gives lists
-            info = VideoInfo(**fields)
+            entries = json.load(file)
+    return entries
+
+
+def _read_probe_cache(key: str, file_id: dict) -> VideoInfo | None:
+    """Cached VideoInfo, or None if the video has no entry or has changed."""
+    entry = _load_probe_cache().get(key)
+    info = None
+    if entry is not None and entry["file"] == file_id:
+        fields = entry["info"]
+        fields["pos_msec"] = [tuple(sample) for sample in fields["pos_msec"]]  # JSON gives lists
+        info = VideoInfo(**fields)
     return info
+
+
+def _write_probe_cache(key: str, file_id: dict, info: VideoInfo) -> None:
+    """Add or replace one video's entry, keeping every other entry."""
+    # NOTE: read-modify-write of one file, so probe videos one at a time (never in parallel)
+    entries = _load_probe_cache()
+    entries[key] = dict(file=file_id, info=asdict(info))
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    with open(os.path.join(CACHE_DIR, PROBE_CACHE_FILE), "w") as file:
+        json.dump(entries, file, indent=1)
 
 
 def probe_video(path: str, use_cache: bool = True, progress: bool = False) -> VideoInfo:
@@ -209,20 +233,19 @@ def probe_video(path: str, use_cache: bool = True, progress: bool = False) -> Vi
     so the frames are counted by decoding them.
 
     Counting takes ~5 s per video and the files never change, so the result is
-    cached next to the video (<video>.probe.json). The cache is ignored if the
-    video's size or modification time changes, or with use_cache=False.
-    progress=True shows a frame counter while decoding.
+    cached in one file for every video (CACHE_DIR/probes.json). An entry is
+    ignored if the video's size or modification time changes, or with
+    use_cache=False. progress=True shows a frame counter while decoding.
     """
-    cache_path = path + PROBE_CACHE_SUFFIX
+    key = _probe_key(path)
     file_stat = os.stat(path)
     file_id = dict(size=file_stat.st_size, mtime=file_stat.st_mtime)   # changes whenever the file does
 
-    info = _read_probe_cache(cache_path, file_id) if use_cache else None
+    info = _read_probe_cache(key, file_id) if use_cache else None
     if info is None:
         info = _decode_and_count(path, progress)
         if use_cache:
-            with open(cache_path, "w") as file:
-                json.dump(dict(file=file_id, info=asdict(info)), file)
+            _write_probe_cache(key, file_id, info)
     return info
 
 

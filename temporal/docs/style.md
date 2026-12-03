@@ -22,6 +22,7 @@ This document describes the desired code style.
 15. Don't shadow built-ins
 16. Remove unused imports
 17. Blocks of code can be commented out if needed, and must be paired with a `NOTE` or `TODO`
+18. Any long running section of code should save to a cache and have a tqdm.
 
 
 
