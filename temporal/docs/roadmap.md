@@ -13,7 +13,6 @@
 
 
 ## Open items
-- Restyle existing code to `style.md` (section headers, config sections, type hints, named constants for `16`, `300`, `0.5`, ...)
 - Sub-frame offset injection (TODO in `draw_offsets`)
 - Swap in estimated poses from `results/pipeline_result.json` (hook documented in `load_calibration`)
 

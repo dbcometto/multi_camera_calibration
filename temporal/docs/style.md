@@ -22,7 +22,6 @@ This document describes the desired code style.
 15. Don't shadow built-ins
 16. Remove unused imports
 17. Blocks of code can be commented out if needed, and must be paired with a `NOTE` or `TODO`
-18. Tag debug prints by layer (`print(f"[Backseater] ...")`, `[Frontseater]`, `[World]`), each gated by that layer's own `debug: bool = False` constructor flag, so a caller (e.g. `main.py`'s `DEBUG`) opts in per layer
 
 
 

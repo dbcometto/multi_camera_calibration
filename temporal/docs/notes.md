@@ -2,6 +2,15 @@
 *Written by Claude*
 
 
+## 4 - 2026-12-03: Restyle to `style.md`
+- Config is Python constants in a CONFIG section at the top of each file (no YAML); `check_data.py` CLI defaults read from it.
+- Rule 18 (tagged debug prints) does not apply to this project.
+- Behaviour unchanged (same offsets for the same seed, same checks, same figure). Changes: style-guide section headers; named constants with units instead of literal numbers; full-word names; type hints and docstrings everywhere.
+- Loops restructured to avoid `continue`, `break` and mid-loop `return` (`load_calibration`, `_draw_start_frame`, `iter_frames`).
+- `iter_frames` arguments reordered to `(path, start, skip, n, drop_tail)`, matching `frame_windows`'s `(start, skip, n)`; `draw_offsets` has no defaults (the script's CONFIG is the only source).
+- `check_data.py` `main()` split into report steps.
+
+
 ## 3 - 2026-12-03: Faster check script, clearer offset plot
 - `probe_video` caches frame counts in `<video>.probe.json` (keyed by file size and mtime): counting is ~5 s per video and the files never change.
 - `is_blank` checks every 16th pixel: full-frame `std` cost more than decoding.

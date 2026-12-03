@@ -36,8 +36,10 @@ temporal/
 | `draw_offsets(cams, fps, std, seed, max_offset)` | the injected-offsets dict: Gaussian, `\|s\| ≤ max_offset`, whole frames |
 | `injection_from_frames(start_frame, fps)` | the same dict from hand-picked start frames |
 | `frame_windows(injected, n_common, start_time, duration)` | `{cam: dict(start, skip, n)}` for `iter_frames` |
-| `iter_frames(path, start, n, drop_tail, skip)` | yields `(k, t = k/fps, gray)`; sequential decode, no seeking |
+| `iter_frames(path, start, skip, n, drop_tail)` | yields `(k, t = k/fps, gray)`; sequential decode, no seeking |
 | `is_blank(gray)` | True for Panoptic filler frames (flat gray) |
+
+Tolerances, paths and conventions are constants in each file's CONFIG section; `check_data.py`'s CONFIG holds the run settings.
 
 Offset injection: camera c's local frame 0 is file frame `start_c`, so local frame k is file frame `start_c + k` and `s_c = −start_c / fps`.
 

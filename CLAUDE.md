@@ -15,7 +15,7 @@ We are working on only the `./temporal` portion: we will use our own style and p
 @temporal/docs/spec.md
 
 ## Roadmap
-@docs/roadmap.md
+@temporal/docs/roadmap.md
 
 
 ## Detailed log
