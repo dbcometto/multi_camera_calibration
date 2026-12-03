@@ -53,8 +53,19 @@ Currently done with a gaussian distribution, rounded to the nearest whole frame,
 - Two blind spots: with a static rig, static points always lie on their lines, so they carry no timing signal. Motion that stays within the epipolar plane (e.g. directly towards one camera) slides $x_j$ along the line, so it carries no signal either.
 
 
-## Example:
+### Example:
 ![Nonaligned Splines](images/nonaligned_splines.png)
 
 ![Aligned Splines](images/aligned_splines.png)
+
+
+
+
+
+
+
+## Splines
+
+Needed for sub-frame interpolation
+
 

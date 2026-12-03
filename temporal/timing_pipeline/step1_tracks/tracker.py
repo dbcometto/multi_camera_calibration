@@ -7,8 +7,10 @@ Each camera is tracked on its own, with no knowledge of the others:
 2. Pyramidal Lucas-Kanade moves every live point to the next good frame, then
    back again. A point whose round trip misses by more than MAX_FB_ERROR ends
    its track (forward-backward check).
-3. Blank filler frames are bridged: they are skipped, and the next good frame
-   is tracked straight from the last good one, so tracks keep their id.
+3. Short runs of blank filler frames (up to MAX_BRIDGE) are bridged: they are
+   skipped, and the next good frame is tracked straight from the last good one,
+   so tracks keep their id. A longer run is not trusted to bridge: it ends every
+   live track, and detection starts afresh on the next good frame.
 
 Every track is kept, static ones included: they anchor later steps (bundle
 adjustment, matching non-overlapping views on a moving rig). Positions are
@@ -59,6 +61,7 @@ LK_MAX_ITERATIONS = 30
 LK_EPSILON = 0.01               # px (tracking res); stop when an update is smaller
 MAX_FB_ERROR = 0.5              # px (full res); forward-backward round-trip error
 MIN_TRACK_LENGTH = 2            # observations; shorter tracks are dropped
+MAX_BRIDGE = 2                  # blank frames; a longer run of blanks ends every live track
 
 
 #----------# STORAGE #----------#
@@ -97,6 +100,7 @@ class TrackSettings:
     lk_epsilon: float = LK_EPSILON              # px (tracking res)
     max_fb_error: float = MAX_FB_ERROR          # px (full res)
     min_track_length: int = MIN_TRACK_LENGTH    # observations
+    max_bridge: int = MAX_BRIDGE                # blank frames
 
 
 @dataclass
@@ -108,7 +112,7 @@ class Tracks:
     k: np.ndarray                       # (N,) INDEX_DTYPE, local frame index (time t = k / fps)
     xy: np.ndarray                      # (N, 2) POSITION_DTYPE, raw px, full res
     xy_undistorted: np.ndarray          # (N, 2) POSITION_DTYPE, undistorted px (P = K)
-    blank_k: np.ndarray                 # (M,) INDEX_DTYPE, local frames that were blank (bridged)
+    blank_k: np.ndarray                 # (M,) INDEX_DTYPE, local frames that were blank
     n_rejected: int                     # points dropped by LK status, bounds, or the FB check
 
     @property
@@ -195,6 +199,11 @@ def _detect(gray: np.ndarray, live_points: np.ndarray, settings: TrackSettings) 
 
 #----------# ONE CAMERA #----------#
 
+def _no_live_tracks() -> tuple[np.ndarray, np.ndarray]:
+    """Empty (live ids, live points (0, 1, 2)), for the start and after a cut."""
+    return np.empty(0, dtype=INDEX_DTYPE), np.empty((0, 1, 2), np.float32)
+
+
 def _keep_long_tracks(track_id: np.ndarray, min_length: int) -> np.ndarray:
     """Mask of the rows whose track has at least min_length observations."""
     ids, counts = np.unique(track_id, return_counts=True)
@@ -209,22 +218,30 @@ def track_camera(path: str, camera: Camera, window: dict[str, int], fps: float,
     progress_position: terminal line for this camera's frame bar (None = no bar).
     """
     previous = None                                     # last good frame (tracking res)
-    live_ids = np.empty(0, dtype=INDEX_DTYPE)
-    live_points = np.empty((0, 1, 2), np.float32)       # px (tracking res), OpenCV's (N, 1, 2)
+    live_ids, live_points = _no_live_tracks()           # points: px (tracking res), OpenCV's (N, 1, 2)
     next_id = 0
     good_since_detect = settings.detect_every           # so the first good frame detects
     n_rejected = 0
     rows_id, rows_k, rows_xy = [live_ids], [live_ids], [live_points.reshape(-1, 2)]
     blank_k = []
+    blank_run = 0                                       # consecutive blank frames so far
 
     frames = tqdm(iter_frames(path, **window), total=window["n"], desc=camera.name,
                   unit=" frames", position=progress_position, leave=False,
                   disable=progress_position is None)
     for k, _, gray in frames:
         if is_blank(gray):
-            # Bridge: keep `previous`, so the next good frame is tracked straight from it
+            # Short run, bridge: keep `previous`, so the next good frame is tracked straight from it
             blank_k.append(k)
+            blank_run += 1
+
+            # Too long to trust a bridge: end every live track and detect afresh after the run
+            if blank_run > settings.max_bridge:
+                live_ids, live_points = _no_live_tracks()
+                previous = None
+                good_since_detect = settings.detect_every
         else:
+            blank_run = 0
             current = _to_tracking_res(gray, settings.downscale)
 
             # Move the live tracks, ending the ones that fail

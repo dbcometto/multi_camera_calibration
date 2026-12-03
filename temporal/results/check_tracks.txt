@@ -25,6 +25,7 @@ Videos (frame counts are decoded once, then cached in temporal/cache):
   00_24  29.970 fps  1920x1080  1623 frames (54.2 s)
   00_28  29.970 fps  1920x1080  1648 frames (55.0 s)
   00_29  29.970 fps  1920x1080  1562 frames (52.1 s)
+  checks passed; common window = 1560 frames (52.1 s)
 
 Injected offsets (local_time = true_time + s), window 1.00-51.42 s local time:
   00_00  s=   +0.0 ms  start=  +0  file frames 30-1540
@@ -42,19 +43,19 @@ Injected offsets (local_time = true_time + s), window 1.00-51.42 s local time:
 
 Tracking (one process per camera; cached in temporal/cache)...
 
-Tracks per camera (length in observations):
-  00_00   14403 tracks   1540422 obs  length median    24 max  1511  rejected  17265  blanks bridged   0  (cached)
-  00_01    6018 tracks   1175736 obs  length median    38 max  1511  rejected   6480  blanks bridged   0  (cached)
-  00_02   11260 tracks   1311305 obs  length median     9 max  1511  rejected  12181  blanks bridged   0  (cached)
-  00_03    9700 tracks   1905931 obs  length median    42 max  1511  rejected  10692  blanks bridged   0  (cached)
-  00_04    8235 tracks    859839 obs  length median    13 max  1505  rejected   9185  blanks bridged   6  (cached)
-  00_07    7727 tracks   1696531 obs  length median    33 max  1506  rejected   7710  blanks bridged   5  (cached)
-  00_13   14614 tracks   1770991 obs  length median    19 max  1511  rejected  15933  blanks bridged   0  (cached)
-  00_18   10977 tracks   1649987 obs  length median    40 max  1483  rejected  12086  blanks bridged  28  (cached)
-  00_21   11962 tracks   1984838 obs  length median    37 max  1511  rejected  13538  blanks bridged   0  (cached)
-  00_24   12060 tracks   1821610 obs  length median    31 max  1511  rejected  14707  blanks bridged   0  (cached)
-  00_28    9441 tracks   1596517 obs  length median    20 max  1511  rejected  10344  blanks bridged   0  (cached)
-  00_29    9886 tracks   1272839 obs  length median    18 max  1511  rejected  11873  blanks bridged   0  (cached)
+Tracks per camera (length in observations; blank runs over 2 frames cut every track):
+  00_00   14403 tracks   1540422 obs  length median    24 max  1511  rejected  17265  blanks   0  runs cut  0  (cached)
+  00_01    6018 tracks   1175736 obs  length median    38 max  1511  rejected   6480  blanks   0  runs cut  0  (cached)
+  00_02   11260 tracks   1311305 obs  length median     9 max  1511  rejected  12181  blanks   0  runs cut  0  (cached)
+  00_03    9700 tracks   1905931 obs  length median    42 max  1511  rejected  10692  blanks   0  runs cut  0  (cached)
+  00_04    8172 tracks    785863 obs  length median    15 max  1241  rejected   8521  blanks   6  runs cut  1  (cached)
+  00_07    7081 tracks   1321892 obs  length median    48 max  1211  rejected   6284  blanks   5  runs cut  1  (cached)
+  00_13   14614 tracks   1770991 obs  length median    19 max  1511  rejected  15933  blanks   0  runs cut  0  (cached)
+  00_18   10497 tracks   1435244 obs  length median    47 max   857  rejected  10948  blanks  28  runs cut  1  (cached)
+  00_21   11962 tracks   1984838 obs  length median    37 max  1511  rejected  13538  blanks   0  runs cut  0  (cached)
+  00_24   12060 tracks   1821610 obs  length median    31 max  1511  rejected  14707  blanks   0  runs cut  0  (cached)
+  00_28    9441 tracks   1596517 obs  length median    20 max  1511  rejected  10344  blanks   0  runs cut  0  (cached)
+  00_29    9886 tracks   1272839 obs  length median    18 max  1511  rejected  11873  blanks   0  runs cut  0  (cached)
 
 Figures:
   saved c:\workspace\multi_camera_calibration\temporal\results\check_tracks_overlay.png

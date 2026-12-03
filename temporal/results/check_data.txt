@@ -27,7 +27,7 @@ Videos (frame counts are decoded once, then cached in temporal/cache):
   00_29  29.970 fps  1920x1080  1562 frames (52.1 s)
   checks passed; common window = 1560 frames (52.1 s)
 
-Injected offsets (local_time = true_time + s), window 1.00-11.00 s local time:
+Injected offsets (local_time = true_time + s), window 1.00-11.01 s local time:
   00_00  s=   +0.0 ms  start=  +0  file frames 30-329
   00_01  s= -467.1 ms  start= +14  file frames 44-343
   00_02  s= -467.1 ms  start= +14  file frames 44-343

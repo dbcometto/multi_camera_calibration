@@ -2,6 +2,16 @@
 *Written by Claude*
 
 
+## 6 - 2026-12-03: Step 2 B-splines, blank-run cut, script helpers
+- Least-squares cubic B-spline per track (not interpolating): clamped uniform knots ≥ `KNOT_SPACING` = 2 frames apart, intervals capped at samples − 3; fitted on undistorted px against local seconds. Tracks under 4 samples dropped, static kept, no extrapolation.
+- Stored as power-basis cubics per interval; uniform intervals make lookup a division, so `evaluate_splines` is vectorised and broadcasts ids × times. Matches scipy to 1e-11 px. Fit ~3 s per camera (38 s total), so no cache.
+- Held-out test (every 4th sample hidden, moving tracks): median 0.22–0.30 px at spacing 2, 0.25–0.31 at 3, 0.34–0.43 at 4; fit RMS ~0.1 px. Kept 2.
+- Tracker: blank runs over `MAX_BRIDGE` = 2 frames end every live track (untrusted bridge); in `TrackSettings`, so caches re-track. Long bridged runs had also made some spline fits singular.
+- Check-script helpers moved to `scripts/helpers/` by kind (`run_config`, `analysis`, `reports`, `figures`); scripts keep only run steps. Shared `setup_run` / `track_run`; duplicated figure code merged (`_label_rows`, `_panel_grid`, `_finish`).
+- Printed reports stay ASCII (Windows console is cp1252).
+- Style pass: shared `spline_rms` (fit and held-out test) and `_no_live_tracks` (tracker start and cut); figure helpers type-hinted.
+
+
 ## 5 - 2026-12-03: Step 1 KLT tracks
 - Every track is kept, static ones included (anchors for bundle adjustment, and for matching non-overlapping views on a moving rig). No motion filter; `MIN_TRACK_LENGTH = 2`.
 - Blank frames are bridged: the next good frame is tracked from the last good one, and the track keeps its id.

@@ -22,7 +22,9 @@ This document describes the desired code style.
 15. Don't shadow built-ins
 16. Remove unused imports
 17. Blocks of code can be commented out if needed, and must be paired with a `NOTE` or `TODO`
-18. Any long running section of code should save to a cache and have a tqdm.
+18. Any non-instant running section of code (>10 seconds) should have a tqdm.
+19. Any long running running section of code (>45 seconds) should save to a cache.
+20. Use ASCII characters only!
 
 
 

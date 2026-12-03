@@ -5,7 +5,6 @@
 ## Todo
 
 1. Store results and cache by testname so it is easy to compare?
-2. 2. Make scripts easier to read and modify
 
 
 
@@ -13,6 +12,7 @@
 ## Notes
 
 1. Ran default `download_panoptic.py` script for data
+2. Scripts should be easy to add to and modify, there are lots of helper pieces under `scripts/helpers/`
 
 
 
