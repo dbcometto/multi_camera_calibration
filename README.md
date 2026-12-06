@@ -59,6 +59,24 @@ how close we are.
 | How much video it needs | **13 seconds** to find all 12 cameras |
 | Real measurement we give it | only **one** distance between two cameras |
 
+### More tests (December 5)
+
+We also ran the method on more cameras, more recordings, and with parts turned off.
+Every number is in `results/experiments/summary.md`.
+
+| Test | Result |
+|---|---|
+| Run time, 12 cameras | **42 seconds** (first run on new video adds about 4 minutes to find and match spots) |
+| Two more recordings (171204_pose1, 161029_sports1) | all cameras found, **under 0.15 degrees and 1.7 cm** |
+| 12 other cameras, and all 31 cameras | all found; one camera (00_14) is wrong on 171026_pose1 because it only sees the repeated wall; the rest are **0.02 degrees and 0.3 cm** |
+| No pooling over time | **fails**: one frame never gives enough matches |
+| Ratio test 0.6 / 0.7 / 0.8 | 0.6 breaks the method; 0.7 and 0.8 work |
+| No pair check | still works here, but keeps 25 wrong pairs |
+
+`results/experiments/live_3d.gif` shows the cameras moving into place as video arrives.
+Run it all again with `python3 scripts/run_experiments.py` (about 1 hour the first time),
+then `python3 scripts/make_experiment_figures.py` for the pictures.
+
 ## Pipeline structure
 
 ![Pipeline structure](results/pipeline_structure.png)
