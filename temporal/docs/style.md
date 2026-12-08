@@ -5,7 +5,7 @@ This document describes the desired code style.
 
 ## General Guidelines
 
-1. Keep things as simple as possible
+1. Keep things as simple as possible -- the goal is ease of understanding
 2. Write pythonic code
 3. No magic numbers
 4. Prioritize readability and understandability -- limit use of continue and break

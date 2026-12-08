@@ -24,7 +24,7 @@ import os
 import warnings
 from collections import deque
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
@@ -39,8 +39,6 @@ from tqdm import tqdm
 
 SEQ = "171026_pose1"
 DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "data"))
-CACHE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "cache"))  # temporal/cache, gitignored
-PROBE_CACHE_FILE = "probes.json"        # one frame-count cache for every video, in CACHE_DIR
 
 
 #----------# CHECKS #----------#
@@ -151,7 +149,7 @@ class VideoInfo:
     width: int                          # px
     height: int                         # px
     n_decoded: int                      # frames that actually decode (not CAP_PROP_FRAME_COUNT)
-    pos_msec: list[tuple[int, float]]   # (frame k, CAP_PROP_POS_MSEC in ms) samples for check_videos
+    pos_msec: np.ndarray                # (S, 2): (frame k, CAP_PROP_POS_MSEC in ms) samples for check_videos
 
 
 def video_path(seq: str, cam: str) -> str:
@@ -167,8 +165,14 @@ def _open(path: str) -> cv2.VideoCapture:
     return capture
 
 
-def _decode_and_count(path: str, progress: bool) -> VideoInfo:
-    """Count the frames by decoding them all; grab() skips the colour conversion."""
+def probe_video(path: str, progress: bool = False) -> VideoInfo:
+    """Read fps and size, and count the frames by decoding the whole file (~5 s per video).
+
+    CAP_PROP_FRAME_COUNT comes from the MP4 header. For our partial downloads
+    it gives the full video's count (24220) while only about 1639 frames exist,
+    so the frames are counted by decoding them; grab() skips the colour conversion.
+    progress=True shows a frame counter while decoding.
+    """
     capture = _open(path)
     fps = capture.get(cv2.CAP_PROP_FPS)                     # frames/s
     width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))      # px
@@ -186,67 +190,7 @@ def _decode_and_count(path: str, progress: bool) -> VideoInfo:
         progress_bar.update()
     progress_bar.close()
     capture.release()
-    return VideoInfo(fps, width, height, k, pos_msec)
-
-
-def _probe_key(path: str) -> str:
-    """A video's entry name in the probe cache: its path relative to DATA_DIR."""
-    return os.path.relpath(path, DATA_DIR).replace(os.sep, "/")
-
-
-def _load_probe_cache() -> dict:
-    """The whole probe cache {video key: dict(file, info)}, or {} if there is none yet."""
-    cache_path = os.path.join(CACHE_DIR, PROBE_CACHE_FILE)
-    entries = {}
-    if os.path.exists(cache_path):
-        with open(cache_path) as file:
-            entries = json.load(file)
-    return entries
-
-
-def _read_probe_cache(key: str, file_id: dict) -> VideoInfo | None:
-    """Cached VideoInfo, or None if the video has no entry or has changed."""
-    entry = _load_probe_cache().get(key)
-    info = None
-    if entry is not None and entry["file"] == file_id:
-        fields = entry["info"]
-        fields["pos_msec"] = [tuple(sample) for sample in fields["pos_msec"]]  # JSON gives lists
-        info = VideoInfo(**fields)
-    return info
-
-
-def _write_probe_cache(key: str, file_id: dict, info: VideoInfo) -> None:
-    """Add or replace one video's entry, keeping every other entry."""
-    # NOTE: read-modify-write of one file, so probe videos one at a time (never in parallel)
-    entries = _load_probe_cache()
-    entries[key] = dict(file=file_id, info=asdict(info))
-    os.makedirs(CACHE_DIR, exist_ok=True)
-    with open(os.path.join(CACHE_DIR, PROBE_CACHE_FILE), "w") as file:
-        json.dump(entries, file, indent=1)
-
-
-def probe_video(path: str, use_cache: bool = True, progress: bool = False) -> VideoInfo:
-    """Read fps and size, and count the frames by decoding the whole file.
-
-    CAP_PROP_FRAME_COUNT comes from the MP4 header. For our partial downloads
-    it gives the full video's count (24220) while only about 1639 frames exist,
-    so the frames are counted by decoding them.
-
-    Counting takes ~5 s per video and the files never change, so the result is
-    cached in one file for every video (CACHE_DIR/probes.json). An entry is
-    ignored if the video's size or modification time changes, or with
-    use_cache=False. progress=True shows a frame counter while decoding.
-    """
-    key = _probe_key(path)
-    file_stat = os.stat(path)
-    file_id = dict(size=file_stat.st_size, mtime=file_stat.st_mtime)   # changes whenever the file does
-
-    info = _read_probe_cache(key, file_id) if use_cache else None
-    if info is None:
-        info = _decode_and_count(path, progress)
-        if use_cache:
-            _write_probe_cache(key, file_id, info)
-    return info
+    return VideoInfo(fps, width, height, k, np.array(pos_msec))
 
 
 def check_videos(infos: dict[str, VideoInfo], drop_tail: int = DROP_TAIL) -> int:

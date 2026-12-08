@@ -62,6 +62,12 @@ def fundamental_matrix(camera_i: Camera, camera_j: Camera) -> np.ndarray:
     return np.linalg.inv(camera_j.K).T @ essential @ np.linalg.inv(camera_i.K)
 
 
+def epipole(fundamental: np.ndarray) -> np.ndarray:
+    """Camera j's epipole (3,), homogeneous, unit norm: every epipolar line F x_i in j passes through it (e^T F = 0)."""
+    left_vectors, _, _ = np.linalg.svd(fundamental)
+    return left_vectors[:, -1]
+
+
 def epipolar_distance(fundamental: np.ndarray, points_i: np.ndarray, points_j: np.ndarray) -> np.ndarray:
     """Symmetric epipolar distance (px) of undistorted points (..., 2): mean of both point-to-line distances."""
     homogeneous_i = np.concatenate([points_i, np.ones_like(points_i[..., :1])], axis=-1)

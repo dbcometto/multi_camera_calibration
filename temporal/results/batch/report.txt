@@ -1,0 +1,47 @@
+Subset: 6 cameras, 14 pairs, 10.01 s (300 frames) from local frame 90
+Solved 6 camera offsets from 14 pairs (500 spanning trees)
+
+Camera offsets (frames, relative to 00_00; plain = least squares on every top peak, weighted by strength;
+  solved = RANSAC over spanning trees, scored on the vote curves, then the weighted refit):
+  camera   true    plain   solved   error  error ms  pairs kept
+  00_00     +0    +0.00    +0.00   +0.00      +0.0     5 of 5
+  00_02    -14   -21.29   -14.59   -0.59     -19.6     4 of 4
+  00_13    +13   +16.81   +12.77   -0.23      -7.6     5 of 5
+  00_21    +29   +29.62   +28.56   -0.44     -14.6     5 of 5
+  00_24     -6    -5.93    -6.20   -0.20      -6.7     5 of 5
+  00_29    +17   +18.43   +17.25   +0.25      +8.4     4 of 4
+  solved: largest error 0.59 frames (19.6 ms), RMS 0.37 frames (12.4 ms) over 5 cameras
+  plain : largest error 7.29 frames (243.2 ms), RMS 3.74 frames (124.9 ms) over 5 cameras
+
+Pairs in the solution (frames, s_j - s_i; used = the candidate peak nearest the best hypothesis, kept if within 2 frames;
+  strength = the used peak's votes / mean votes (its weight); score = votes / mean votes at the solution; residual = used - solved;
+  near truth = used peak within 2 frames of the true offset; triangles = top-peak loops closing within 2 frames, of those the pair is in):
+  pair          true    top   used  status    strength  score  residual  near truth  triangles
+  00_00-00_02    -14    -14    -14  top            3.5    3.4     +0.59         yes     1 of 3
+  00_00-00_13    +13    +13    +13  top            3.2    3.2     +0.23         yes     3 of 4
+  00_00-00_21    +29    +28    +28  top            4.4    4.2     -0.56         yes     3 of 4
+  00_00-00_24     -6     -6     -6  top            3.5    3.5     +0.20         yes     4 of 4
+  00_00-00_29    +17    +17    +17  top            4.3    4.1     -0.25         yes     3 of 3
+  00_02-00_13    +27    +60    +28  rank 1         2.0    1.9     +0.64         yes     0 of 3
+  00_02-00_21    +43    +50    +44  rank 2         2.0    1.9     +0.85         yes     0 of 3
+  00_02-00_24     +8     +8     +8  top            2.3    2.2     -0.39         yes     1 of 3
+  00_13-00_21    +16    +16    +16  top            3.6    3.5     +0.21         yes     3 of 4
+  00_13-00_24    -19    -19    -19  top            3.3    3.3     -0.03         yes     3 of 4
+  00_13-00_29     +4     +5     +5  top            2.6    2.5     +0.52         yes     3 of 3
+  00_21-00_24    -35    -35    -35  top            3.3    3.2     -0.24         yes     3 of 4
+  00_21-00_29    -12    -11    -11  top            2.4    2.4     +0.31         yes     3 of 3
+  00_24-00_29    +23    +23    +23  top            2.3    2.2     -0.45         yes     3 of 3
+  kept 14 of 14 pairs; rejected 0 with the top peak off the truth, 0 near it; kept at a lower peak 2 near the truth, 0 off it
+  curve score: best tree 42.0, after the ascent 42.0, at the true offsets 42.0 (about 1 per pair is the chance floor)
+  moved by the ascent (more than 2 frames from the best tree): none
+  triangles: 11 of 16 close within 2 frames on the top peaks
+
+Figures:
+  saved c:\workspace\multi_camera_calibration\temporal\results\batch\curves.png
+  saved c:\workspace\multi_camera_calibration\temporal\results\batch\scores.png
+  saved c:\workspace\multi_camera_calibration\temporal\results\batch\errors.png
+  saved c:\workspace\multi_camera_calibration\temporal\results\batch\matrix.png
+  saved c:\workspace\multi_camera_calibration\temporal\results\batch\timeline.png
+  saved c:\workspace\multi_camera_calibration\temporal\results\batch\motion.png
+
+  report saved to c:\workspace\multi_camera_calibration\temporal\results\batch\report.txt

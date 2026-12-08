@@ -12,7 +12,7 @@ The high-level choices behind the temporal pipeline and why they were made. `spe
 
 
 ## Flowgraph
-Solid arrows are data, dotted arrows are caches and checks. Steps 5 and 6 are planned.
+Solid arrows are data, dotted arrows are the scripts' checkpoints and reports (the pipeline itself caches nothing). Steps 6 and 7 are planned.
 
 ```mermaid
 flowchart TD
@@ -41,7 +41,7 @@ flowchart TD
     end
     frames --> klt
     calib --> undistort
-    trackcache[("cache/tracks")]
+    trackcache[("cache/tracks<br/>run_batch checkpoint, per camera")]
     undistort -.-> trackcache
 
     %% Step 2
@@ -70,7 +70,7 @@ flowchart TD
     end
     calib --> pairs
     undistort --> moving
-    scancache[("cache/associations<br/>one file per pair and settings")]
+    scancache[("cache/scans<br/>run_batch checkpoint, per pair")]
     curve -.-> scancache
 
     %% Step 4
@@ -92,20 +92,37 @@ flowchart TD
     curve --> score
     curve --> ascent
 
-    %% Steps 5-6 (planned)
-    subgraph S56["Steps 5-6 (planned)"]
+    %% Step 5
+    subgraph S5["Step 5: Online replay (replay.py)"]
+        online["OnlineTracker per camera<br/>Step 1 one frame at a time, last 150 frames"]
+        chunk["Every 1 s: scan_pair on the newest chunk<br/>once j has 2 s past its end"]
+        summed["Votes summed per pair<br/>then solve_offsets on the sums"]
+        online --> chunk --> summed
+    end
+    frames --> online
+    chunk -.->|"reuses"| curve
+    summed -.->|"reuses"| solution
+    replaycache[("cache/replay<br/>run_replay: estimates so far")]
+    summed -.-> replaycache
+
+    %% Steps 6-7 (planned)
+    subgraph S67["Steps 6-7 (planned)"]
         assoc["associations_at the solved offsets<br/>track pairs per camera pair"]
-        groups["Step 5: multi-view groups<br/>union-find over the associations"]
-        ba["Step 6: bundle adjustment<br/>3D splines + offsets"]
+        groups["Step 6: multi-view groups<br/>union-find over the associations"]
+        ba["Step 7: bundle adjustment<br/>3D splines + offsets"]
         assoc --> groups --> ba
     end
     solution --> assoc
     spline --> ba
 
     %% Evaluation
-    check[["check_offsets.py<br/>report + six figures vs the truth"]]
+    check[["plot_batch.py<br/>solve from cache/scans,<br/>report + six figures vs the truth"]]
+    scancache -.-> check
     solution -.-> check
     truth -.-> check
+    replayplot[["plot_replay.py<br/>estimate table + six figures"]]
+    replaycache -.-> replayplot
+    truth -.-> replayplot
 ```
 
 
@@ -114,8 +131,9 @@ flowchart TD
 ### Data and evaluation
 - **Inject offsets by skipping frames.** Exact whole-frame truth with no resampling artefacts. Sub-frame injection is an open item, since it needs a decision on interpolating frames.
 - **Truth used only in the checks.** Every check compares against the injected offsets and a plain least-squares baseline, so each step shows how much it adds.
-- **Stateless functions, state in the scripts.** Pipeline modules return data; the check scripts hold the run (`run_config` sets up cameras, windows, tracks and scans the same way for every script).
-- **Caches keyed by every setting.** Tracks, pair scans and the motion signal are reused only if the window, frames and settings match. The key does not cover the code, so a cache is cleared by hand after a code change.
+- **Stateless functions, state in the scripts.** Pipeline modules return data and read their settings from plain CONFIG constants. The scripts hold the run: `run_config` sets up cameras, windows and injected offsets the same way for every script, and each script names its own cameras and durations.
+- **Compute and report split.** A run or check script only computes and saves checkpoints; a plot script loads them and writes the report and figures. So a figure can be redrawn without recomputing anything.
+- **Checkpoints keyed by their stored config.** Each npz file stores the config it was made from: every CONFIG constant of the modules it depends on, plus the windows, frames and cameras. It is reused only if that matches, so no setting is listed twice. The key does not cover the code, so `temporal/cache/` is cleared by hand after a code change.
 
 ### Step 1: tracks
 - **KLT with a forward-backward check.** Long point tracks on each camera's own clock; bad flow is cut, not kept.

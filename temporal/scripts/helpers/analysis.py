@@ -1,17 +1,18 @@
-"""Computations behind the check scripts' reports and figures (no printing, no plotting)."""
-import hashlib
+"""Computations behind the scripts' reports and figures (no printing, no plotting)."""
 import itertools
-import json
 import os
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
 from tqdm import tqdm
 
-from temporal.timing_pipeline.step0_data.loader import CACHE_DIR, MS_PER_S, is_blank, iter_frames
+from temporal.timing_pipeline.step0_data.loader import MS_PER_S, is_blank, iter_frames
 from temporal.timing_pipeline.step1_tracks.tracker import Tracks
 from temporal.timing_pipeline.step2_splines.splines import MIN_SPLINE_SAMPLES, Splines, fit_track, spline_rms
 from temporal.timing_pipeline.step3_association.association import PairOffset
+from temporal.timing_pipeline.step4_offsets.offsets import fit_offsets
+from temporal.timing_pipeline.step5_replay.replay import ReplayEstimate
 
 
 #========================================#
@@ -21,9 +22,6 @@ from temporal.timing_pipeline.step3_association.association import PairOffset
 #----------# DATA #----------#
 
 MOTION_SCALE = 0.25         # image scale before frame differencing (speed, and less noise)
-MOTION_CACHE_DIR = os.path.join(CACHE_DIR, "motion")
-MOTION_CACHE_NAME = "{seq}_{cam}_{key_hash}.npz"    # in MOTION_CACHE_DIR
-KEY_HASH_LENGTH = 10        # hex characters of the key's hash in the file name
 
 
 #----------# TRACKS #----------#
@@ -37,6 +35,17 @@ TRAIL_FRAMES = 30           # frames of history drawn behind each live track
 HOLDOUT_EVERY = 4           # hide one sample in this many for the held-out test
 HOLDOUT_PHASE = HOLDOUT_EVERY // 2  # which one, so the first sample always stays
 EXAMPLE_DURATION = 1.0      # s of each example track shown
+
+
+#----------# ASSOCIATION #----------#
+
+N_GRID_TEST_PAIRS = 3       # pairs with an odd true offset, scanned again on even offsets only
+GRID_TEST_STEP = 2          # frames; puts an odd truth a full frame from the nearest grid point
+
+
+#----------# REPLAY #----------#
+
+SETTLE_TOLERANCE = 1.0      # frames; a replay has settled once every camera stays within this of the truth
 
 
 
@@ -76,23 +85,6 @@ def motion_energy(path: str, window: dict[str, int],
 
     # The first frame has nothing to compare with
     return np.array(times[1:]), np.array(energy[1:]), n_blank
-
-
-def cached_motion_energy(seq: str, cam: str, path: str, window: dict[str, int],
-                         scale: float = MOTION_SCALE) -> tuple[np.ndarray, np.ndarray, int]:
-    """motion_energy, reused from MOTION_CACHE_DIR when the window and scale match (decoding takes ~3 s per camera)."""
-    # NOTE: the code itself is not in the key: clear the cache after changing motion_energy
-    key = json.dumps(dict(video=os.path.basename(path), window=window, scale=scale), sort_keys=True)
-    key_hash = hashlib.sha1(key.encode()).hexdigest()[:KEY_HASH_LENGTH]
-    cache_path = os.path.join(MOTION_CACHE_DIR, MOTION_CACHE_NAME.format(seq=seq, cam=cam, key_hash=key_hash))
-    if os.path.exists(cache_path):
-        with np.load(cache_path) as stored:
-            if str(stored["key"]) == key:
-                return stored["times"], stored["energy"], int(stored["n_blank"])
-    times, energy, n_blank = motion_energy(path, window, scale)
-    os.makedirs(MOTION_CACHE_DIR, exist_ok=True)
-    np.savez_compressed(cache_path, key=key, times=times, energy=energy, n_blank=n_blank)
-    return times, energy, n_blank
 
 
 
@@ -239,6 +231,13 @@ def true_offsets_frames(injected: dict, cams: list[str]) -> dict[str, float]:
     return {cam: float(pair_offset_frames(injected, cams[0], cam)) for cam in cams}
 
 
+def plain_offsets(results: dict[tuple[str, str], PairOffset], cams: list[str]) -> dict[str, float]:
+    """The plain baseline (frames): least squares on every voted pair's top peak, weighted by its strength."""
+    voted = {pair: result for pair, result in results.items() if result.strength > 0}   # as in solve_offsets
+    return fit_offsets(cams, {pair: float(result.peak_frames) for pair, result in voted.items()},
+                       {pair: result.strength for pair, result in voted.items()})
+
+
 def triangle_closures(results: dict[tuple[str, str], PairOffset]) -> dict[tuple[str, str, str], int]:
     """Top-peak loop error d_ab + d_bc - d_ac (frames) of every camera triangle with all three pairs scanned.
 
@@ -252,6 +251,104 @@ def triangle_closures(results: dict[tuple[str, str], PairOffset]) -> dict[tuple[
         if all(pair in peaks for pair in ((cam_a, cam_b), (cam_b, cam_c), (cam_a, cam_c))):
             closures[(cam_a, cam_b, cam_c)] = peaks[(cam_a, cam_b)] + peaks[(cam_b, cam_c)] - peaks[(cam_a, cam_c)]
     return closures
+
+
+
+
+
+
+
+#========================================#
+# REPLAY
+#========================================#
+
+@dataclass
+class ReplayHistory:
+    """A replay's estimates so far as plain arrays (one npz checkpoint, saved by run_replay after each estimate)."""
+    cams: np.ndarray                    # (C,) the replayed cameras, the first is the reference
+    fps: float                          # frames/s
+    times: np.ndarray                   # (E,) s since the window start, when each estimate was available
+    offsets_frames: np.ndarray          # (E, C) frames, each estimate's camera offsets (NaN = unsolved)
+    n_kept: np.ndarray                  # (E,) pairs kept by each estimate's solve
+    narrowed: np.ndarray                # (E,) bool, the estimate's chunk was scanned near the predicted offsets only
+    work_seconds: np.ndarray            # (E,) s of compute since the previous estimate
+    pairs: np.ndarray                   # (P, 2) each pair's camera names
+    grid: np.ndarray                    # (D,) frames, the tested pair offsets
+    votes: np.ndarray                   # (P, D) the latest summed votes
+    n_moving: np.ndarray                # (P, 2) the latest summed moving-track counts (i, j)
+
+    @property
+    def results(self) -> dict[tuple[str, str], PairOffset]:
+        """The latest summed votes as Step 3's pair results."""
+        return {(str(cam_i), str(cam_j)): PairOffset(cam_i=str(cam_i), cam_j=str(cam_j), fps=self.fps,
+                                                     offsets=self.grid, votes=votes, n_moving_i=int(n_moving[0]),
+                                                     n_moving_j=int(n_moving[1]))
+                for (cam_i, cam_j), votes, n_moving in zip(self.pairs, self.votes, self.n_moving)}
+
+
+def replay_history(cams: list[str], fps: float, estimates: list[ReplayEstimate],
+                   work_seconds: list[float]) -> ReplayHistory:
+    """The replay's estimates so far (at least one) as a ReplayHistory."""
+    latest = estimates[-1].results
+    return ReplayHistory(
+        cams=np.array(cams), fps=fps, times=np.array([estimate.time for estimate in estimates]),
+        offsets_frames=np.array([[estimate.solution.offsets_frames[cam] for cam in cams] for estimate in estimates]),
+        n_kept=np.array([sum(fit.kept for fit in estimate.solution.pairs.values()) for estimate in estimates]),
+        narrowed=np.array([estimate.narrowed for estimate in estimates]), work_seconds=np.array(work_seconds), pairs=np.array(list(latest)),
+        grid=next(iter(latest.values())).offsets, votes=np.array([result.votes for result in latest.values()]),
+        n_moving=np.array([[result.n_moving_i, result.n_moving_j] for result in latest.values()]))
+
+
+def replay_errors(history: ReplayHistory, injected: dict) -> np.ndarray:
+    """(E, C) each camera's error (frames, estimate - truth) at every estimate; NaN while it is unsolved."""
+    truth = true_offsets_frames(injected, list(history.cams))
+    return history.offsets_frames - np.array([truth[cam] for cam in history.cams])
+
+
+def worst_errors(history: ReplayHistory, injected: dict) -> np.ndarray:
+    """(E,) the largest |error| (frames) over the cameras after the reference at every estimate; inf if one is unsolved."""
+    errors = np.abs(replay_errors(history, injected)[:, 1:])
+    return np.max(np.nan_to_num(errors, nan=np.inf), axis=1)
+
+
+@dataclass
+class ReplaySummary:
+    """One replay run's accuracy (against the injected truth) and compute."""
+    n_estimates: int
+    worst_error: float          # frames, the last estimate's largest |error| (the reference left out)
+    rms_error: float            # frames, the last estimate's RMS error over the same cameras
+    settle_time: float          # s since the window start, from which every error stays within SETTLE_TOLERANCE (NaN = never)
+    lock_time: float            # s since the window start, the first narrowed estimate (NaN = never locked)
+    n_kept: int                 # pairs kept by the last estimate
+    n_pairs: int
+    first_compute: float        # s, the first estimate's work (it includes the tracking warm-up)
+    mean_compute: float         # s per later estimate (NaN if there is none)
+    max_compute: float          # s, the slowest later estimate (NaN if there is none)
+    total_compute: float        # s
+    real_time_factor: float     # total compute / s of video replayed (1 = real time)
+
+
+def replay_summary(history: ReplayHistory, injected: dict) -> ReplaySummary:
+    """A replay run's summary: final errors, when it settled and locked, and its compute."""
+    last = replay_errors(history, injected)[-1, 1:]                                 # frames
+    worst = worst_errors(history, injected)                                         # (E,) frames
+
+    # Settled from the estimate after the last one that was off by more than the tolerance
+    unsettled = np.flatnonzero(worst > SETTLE_TOLERANCE)
+    first_settled = 0 if len(unsettled) == 0 else unsettled[-1] + 1
+    settle_time = history.times[first_settled] if first_settled < len(history.times) else np.nan
+    narrowed = np.flatnonzero(history.narrowed)
+    later = history.work_seconds[1:]                                                # s
+    return ReplaySummary(
+        n_estimates=len(history.times), worst_error=float(np.nanmax(np.abs(last))),
+        rms_error=float(np.sqrt(np.nanmean(last ** 2))), settle_time=float(settle_time),
+        lock_time=float(history.times[narrowed[0]]) if len(narrowed) > 0 else np.nan,
+        n_kept=int(history.n_kept[-1]), n_pairs=len(history.pairs),
+        first_compute=float(history.work_seconds[0]),
+        mean_compute=float(np.mean(later)) if len(later) > 0 else np.nan,
+        max_compute=float(np.max(later)) if len(later) > 0 else np.nan,
+        total_compute=float(np.sum(history.work_seconds)),
+        real_time_factor=float(np.sum(history.work_seconds) / history.times[-1]))
 
 
 

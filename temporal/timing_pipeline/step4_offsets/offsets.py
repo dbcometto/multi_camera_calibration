@@ -44,14 +44,6 @@ REJECTED = -1                   # PairFit.rank of a pair with no candidate peak 
 # DATA
 #========================================#
 
-@dataclass(frozen=True)
-class OffsetSettings:
-    """Every setting of the offset solve. Defaults are CONFIG."""
-    agreement_tolerance: float = AGREEMENT_TOLERANCE    # frames
-    n_hypotheses: int = N_HYPOTHESES
-    seed: int = RANSAC_SEED
-
-
 @dataclass
 class PairFit:
     """One camera pair's part in the solution."""
@@ -216,13 +208,12 @@ def _ascend(results: dict[tuple[str, str], PairOffset], offsets: dict[str, float
 # SOLVE
 #========================================#
 
-def solve_offsets(results: dict[tuple[str, str], PairOffset], cams: list[str],
-                  settings: OffsetSettings = OffsetSettings()) -> OffsetSolution:
+def solve_offsets(results: dict[tuple[str, str], PairOffset], cams: list[str]) -> OffsetSolution:
     """RANSAC over spanning trees of top peaks, scored on the whole vote curves, coordinate ascent, then a weighted refit.
 
     results: Step 3's scans of pairs among cams; cams: the first is the reference (s = 0).
     """
-    rng = np.random.default_rng(settings.seed)
+    rng = np.random.default_rng(RANSAC_SEED)
     candidates = {pair: result.candidate_peaks() for pair, result in results.items()}
     voted = [pair for pair, result in results.items() if result.strength > 0]   # a pair with no votes says nothing
     top_peaks = {pair: float(candidates[pair][0][0]) for pair in voted}         # frames
@@ -231,7 +222,7 @@ def solve_offsets(results: dict[tuple[str, str], PairOffset], cams: list[str],
     # NOTE: trees use top peaks only; the curve score rescues near-misses as long as each camera has
     # a good pair, and the ascent below covers a camera whose every top peak is wrong
     ransac_offsets, ransac_score = fit_offsets(cams, {}), -np.inf
-    for _ in range(settings.n_hypotheses):
+    for _ in range(N_HYPOTHESES):
         tree = _random_spanning_tree(voted, cams, rng)
         offsets = fit_offsets(cams, {pair: top_peaks[pair] for pair in tree})
         score = score_offsets(results, offsets)
@@ -246,7 +237,7 @@ def solve_offsets(results: dict[tuple[str, str], PairOffset], cams: list[str],
     ranks = {}
     for pair in voted:
         distance = np.abs(candidates[pair][0] - _implied(best_offsets, pair))   # frames
-        if np.min(distance) <= settings.agreement_tolerance:
+        if np.min(distance) <= AGREEMENT_TOLERANCE:
             ranks[pair] = int(np.argmin(distance))
 
     # Refit on the picked peaks, each weighted by its own strength

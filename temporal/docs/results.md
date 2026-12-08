@@ -33,31 +33,32 @@ One frame is 33.4 ms. The current method works in whole frames, so about half a 
 
 
 ## Key figures
+From the 12-camera run before the code restructure (kept in `results/past/`; the method is unchanged).
 
 ### The cameras line up
 Each row is one camera's "how much is moving" signal. Left: each camera's own clock (out of sync). Middle: corrected by the true shifts. Right: corrected by our estimate. The middle and right columns should look the same, and they do.
 
-![Motion signal: own clock, true correction, our estimate](../results/check_offsets_all_cams_motion.png)
+![Motion signal: own clock, true correction, our estimate](../results/past/check_offsets_all_cams_motion.png)
 
 ### Every camera's error
 Blue dots are our errors; gray crosses are what simple averaging of the pairs would give. Right panel: our errors in ms, against the half-frame limit (gray band).
 
-![Camera offset errors](../results/check_offsets_all_cams_errors.png)
+![Camera offset errors](../results/past/check_offsets_all_cams_errors.png)
 
 ### Every pair's evidence, lined up on the answer
 One panel per camera pair: how many points agree at each shift, re-centred so our final answer is at 0. Good pairs peak at 0. Where a gray dot sits away from 0, that pair's own best guess was wrong, but its true answer (blue dot, at 0) was still a strong second peak, and the combination step used it.
 
-![Vote curves centred on the solution](../results/check_offsets_all_cams_curves.png)
+![Vote curves centred on the solution](../results/past/check_offsets_all_cams_curves.png)
 
 ### Which pairs were wrong, and what we did with them
 Above the diagonal: how far each pair's own best guess was from the truth, in frames (white or pale = right or 1 frame off; dark red = badly wrong). Below: whether the final answer used the pair's top guess (blue), a lower peak (orange) or rejected it (gray). Every dark red cell above has an orange twin below: all 5 wrong pairs were corrected.
 
-![Pair matrix](../results/check_offsets_all_cams_matrix.png)
+![Pair matrix](../results/past/check_offsets_all_cams_matrix.png)
 
 ### How firmly each camera is pinned
 For each camera: how the agreement score changes if only that camera's offset is moved. A single sharp peak at the dashed line means the camera's offset is well determined.
 
-![Score slices](../results/check_offsets_all_cams_scores.png)
+![Score slices](../results/past/check_offsets_all_cams_scores.png)
 
 
 ## Status
@@ -74,25 +75,27 @@ For each camera: how the agreement score changes if only that camera's offset is
 
 
 ## Next steps (in priority order)
-1. **Step 5: group the same point across cameras.** At the solved offsets, find which tracks in different cameras are the same physical point, then join them across all cameras. This feeds the final refinement.
+1. **Step 6: group the same point across cameras.** At the solved offsets, find which tracks in different cameras are the same physical point, then join them across all cameras. This feeds the final refinement.
 2. **Sub-frame accuracy.** Use the smooth track curves (already fitted) to compare cameras at fractional shifts, breaking the half-frame limit. Needs one decision first: how to inject a fractional test shift (relabel the clock, or interpolate frames).
 3. **Fix the counting bias.** Subtract the count expected by chance at each shift, so wrong edge peaks disappear at the source.
 4. **Per-camera confidence.** Report how sharply each camera's score peaks (the score-slice figure), to flag weakly determined cameras.
-5. **Step 6: bundle adjustment.** Refine 3D point paths and all offsets together, starting from this answer.
+5. **Step 7: bundle adjustment.** Refine 3D point paths and all offsets together, starting from this answer.
 
 
 ## Running it
-From the repo folder; all results land in `temporal/results/` (a `.txt` report per script, plus figures).
+From the repo folder, with no arguments. Each "run" or "check" script computes and caches; its "plot" partner writes a report (`report.txt`) and figures to `temporal/results/<name>/`. Which cameras and how many seconds are set at the top of each run or check script.
 
 | Command | What it does | Time |
 |---|---|---|
-| `python temporal/scripts/check_data.py` | load checks, shift the videos, motion figure | ~35 s first time, ~1 s after |
-| `python temporal/scripts/check_tracks.py` | track every camera | ~5.5 min first time, ~20 s after |
-| `python temporal/scripts/check_associations.py` | compare the 6 test cameras' pairs | ~2 min first time, ~10 s after |
-| `python temporal/scripts/check_offsets.py` | solve the 6 test cameras, report + figures | seconds once the above have run |
-| `python temporal/scripts/check_offsets.py --all-cams` | the same for all 12 cameras | ~4 min first time, ~30 s after |
+| `python temporal/scripts/run_batch.py` | track and compare the 6 test cameras' pairs (10 s of video) | ~8 min first time, seconds after |
+| `python temporal/scripts/plot_batch.py` | solve, report + six figures (`results/batch/`) | seconds |
+| `python temporal/scripts/run_replay.py` | the online replay, with a live window (20 s of video) | ~3 min |
+| `python temporal/scripts/plot_replay.py` | the replay's table + six figures (`results/replay/`) | seconds |
+| `python temporal/scripts/run_replay_stats.py` | 5 replays of 10 s, one offset draw each, no window | ~5-10 min |
+| `python temporal/scripts/plot_replay_stats.py` | per-run accuracy and compute + statistics + two figures (`results/replay_stats/`) | seconds |
+| `python temporal/scripts/checks/check_<step>.py`, then `plot_<step>.py` | one step's check: `data`, `tracks`, `splines`, `associations` | ~1 min to ~5.5 min first time |
 
-Slow steps are cached in `temporal/cache/`. Delete the matching folder there after changing the code it caches.
+For all 12 cameras, set `SOLVED_CAMS = CAMS` in `run_batch.py` (~4 min more of comparing). Slow steps are cached in `temporal/cache/`; delete that folder after changing the pipeline code.
 
 
 ## Where to read more

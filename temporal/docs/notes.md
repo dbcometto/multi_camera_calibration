@@ -2,6 +2,67 @@
 *Written by Claude*
 
 
+## 20 - 2026-12-08: Repeated replay runs for statistics
+- Decisions (interviewed): 5 runs over 10 s of the same video, each with a new offset draw (seed `SEED + run`); run_replay's 6 cameras; no live window; report + 2 figures.
+- `run_replay_stats.py` / `plot_replay_stats.py`. The replay loop moved to `run_config.replay_and_save` (used by both run scripts); `setup_run` takes a seed; `saved_replay_history` lets a stopped batch skip complete runs (the checkpoint key already holds the windows, which differ per seed).
+- Per run (`replay_summary`): final worst / RMS error, settle time (all within 1 frame from then on), lock time, pairs kept, compute (first, mean / max later, total, x real time); mean / std / min / max over runs.
+- 10 s gives 6 estimates (5-10 s), so the lock (3 settled estimates) can narrow at most the last chunks.
+
+
+## 19 - 2026-12-08: Batch figures on the replay
+- `plot_replay` also draws `scores`, `timeline` and `motion` on the last estimate, as `plot_batch` does.
+- The motion signal needs decoding, so `run_replay` caches it over the scanned frames before the replay starts (~5 s per camera), keeping plot scripts load-only; a stopped run still has it. `scanned_frames(setup, n_chunks)` is the one source of those frames; the timeline uses the chunks up to the last estimate.
+- Motion figure with an estimate: the two corrected columns merged into one, injected in camera-coloured dashes, the estimate in gray dashes shifted into their gaps (placed with the reference's injected offset), so a right estimate reads as one two-tone line.
+- Solved = plain on the replay: every pair's top peak is kept, so the weighted refit and the plain fit are the same fit (the errors figure draws solved as a ring so the x shows).
+
+
+## 18 - 2026-12-08: Figure cleanup
+- Every plot is its own gray box (no spines, white grid lines), with constrained layout so boxes never touch; stacked-row figures (motion, live tracks) get one gray band per camera row.
+- Titles are short descriptions (no step numbers or notes); the gray footnote paragraphs are gone, replaced by a one-row symbol legend under the plots (`_finish(..., legend)`).
+- Colours: the dataviz skill's reference palette (`plots.py`); cameras take its 8 slots in order, then repeat dashed (`camera_style`), replacing tab20. The timeline draws the truth gray and the estimate blue.
+- `plot_vote_curves` no longer takes the cameras (the viewing angle and strength left the panel titles).
+
+
+## 17 - 2026-12-08: Faster scan: epipolar bands and a narrowed replay grid (both toggleable)
+- Epipolar bands (`EPIPOLAR_BANDS`, Step 3): every line in j passes through j's epipole, so only j's points in an angle band around each line are measured; the band is bounded exactly (`d_j < 2 tol / (1 + normal_ratio)` + 1 px margin). All evaluated frames of one offset run in one batch (one call per offset, not per frame pair). The full table stays as the False branch.
+- Result (6 pairs, 5 s scan): votes identical, but 0.9-1.2x the speed. Measured on 00_00-00_24 at one offset: 5.8 M table pairs, 215 k candidates (3.7%), 90 k passes (1.5%). The full table costs ~7 ns per pair (one matrix product); the band ~200 ns per candidate (gathers, lines rebuilt per candidate). Passes are dense (~3.5 per point per frame: moving points crowd on people, and the far epipole squeezes j's points into a ~0.2 rad fan), so the floor is ~1.5% of the table.
+- My earlier estimate (bands ~10x) was wrong: the per-frame cost was arithmetic, not call overhead.
+- Narrowed grid (`NARROW_SCAN`, Step 5): locked once 3 estimates in a row move no camera by more than 1 frame; then each pair scans +/-5 frames around its predicted offset (11 of 121), re-centred per chunk, never re-widened. `scan_pair(offsets=)`, `add_votes` by index, `narrowed` in the history and report.
+- Full replay (20 s, 6 cameras, both on): locked at 13 s; at 19 s within 0.64 frames, RMS 0.46 (batch 10 s: 0.59, 0.37); 14 of 14 pairs at their top peaks. Compute per estimate 6-20 s before the lock, 7.0-8.5 s after. No drift while locked.
+
+
+## 16 - 2026-12-08: Restructure for readability
+- Why: each stage had 4-5 wrapper layers (run, cache, all cameras, run_config, script), and each setting was written three times (constant, settings dataclass, cache key).
+- Decisions (interviewed):
+  - plain CONFIG constants: `TrackSettings`, `AssociationSettings` and `OffsetSettings` removed;
+  - no caches in the pipeline; npz checkpoints in the scripts only (`helpers/checkpoints.py`);
+  - each checkpoint stores the config it was made from (`config_of`: every ALL_CAPS constant of the modules it depends on, plus windows, frames and cameras), so no setting is listed twice;
+  - no CLI arguments;
+  - each run or check script sets its own cameras and durations, and its plot script imports them (`ALL_CAMS`, `SCAN_CAMS` and the durations left `run_config`);
+  - compute / plot split: `run_batch` + `plot_batch` (was `check_offsets`), `run_replay` + `plot_replay` (was `check_replay`); substep pairs in `scripts/checks/`;
+  - results go to `results/<name>/`; the old flat results were moved to `results/past/`;
+  - splines stay in the pipeline; the live window stays in `run_replay`.
+- `track_camera` now loops over `OnlineTracker.add_frame`, so the loop body is written once (its tracks were already checked equal).
+- `FRAME_STRIDE` default 1 -> 2 (it was 2 in every run, set by `run_config`).
+- The probe cache left `loader.py` for `run_config.cached_probes`.
+- The replay JSON record (`ReplayRecord`, settle times) became `ReplayHistory` arrays in one checkpoint.
+- The cached stages live in `run_config.py`, not `checkpoints.py`: they need `RunSetup`, so `checkpoints.py` stays generic.
+- Folder constants (`*_DIR`) are left out of the checkpoint key: `DATA_DIR`'s drive letter came out as `C:` or `c:` depending on how Python was started, so the key changed and every checkpoint was missed.
+- Checked: `check_data` + `plot_data` match the old report (only the wording about caching differs). The replay saved 2 estimates before it was stopped (5 s: 25 s compute, 6 s: 10 s). Batch rerun pending.
+
+
+## 15 - 2026-12-08: Step 5: online replay
+- Decisions (interviewed, `online_plan.md`):
+  - additions only, so the batch path is unchanged;
+  - standalone: frames are decoded and tracked live, with no track or scan caches;
+  - chunked votes: each 1 s chunk of i is scanned once with `scan_pair` and added to a running sum per pair, then `solve_offsets` runs on the sums.
+- Viewing (interviewed): a live matplotlib window redraws after each estimate. A JSON record is saved after each estimate, and `plot_replay.py` redraws the report and figures from it.
+- Renumbered: multi-view groups -> Step 6, bundle adjustment -> Step 7.
+- `OnlineTracker` (tracker.py): `track_camera`'s loop body run one frame at a time, with a 150-frame buffer (the chunk + 2 x 60-frame reach). With a full-window buffer its tracks match `track_camera` exactly (90-frame check).
+- The record and its I/O live in `analysis.py`, not `run_config.py`: run_config imports reports, which needs the record.
+- Smoke run (7 s, 6 cameras, 3 estimates): ~11 s of compute per estimate, flat (scan 7.1, track 2.1, decode 1.5, solve 0.3 s). Errors fall from 79 frames at 5 s to 3.7 frames at 7 s.
+
+
 ## 14 - 2026-12-03: Design and results documents
 - `design.md`: the high-level choices with their reasons and rejected alternatives, and a mermaid flowgraph of Steps 0-6 (data, caches and checks).
 - `results.md`: a plain-language overview for a new reader: the method in four steps, results table, five key figures (12 cameras), status, next steps, how to run.

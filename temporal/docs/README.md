@@ -1,10 +1,10 @@
 # Temporal Pipeline Description
 *For human use only*
-**Not up to date**
 
-The idea is to fit 2D splines to feature tracks in each camera feed, and compare them across cameras to calculate the timing offset.
+The idea is to track features across time in each camera independently, then compare pairwise time offsets to find the offset that fits the most epipolar constraints.  After this, optimize across individual cameras to find the best set that matches all pairwise constraints. 
 
-*Design Philosophy*: Stateless functions, with the state maintained by the script.
+
+
 
 
 ## Overview
@@ -12,11 +12,15 @@ The idea is to fit 2D splines to feature tracks in each camera feed, and compare
 
 **Pipeline Description:**
 - *Track within each camera:* KLT tracking with a forward-backward check gives 2D point tracks on each camera's own clock.
-- *Fit 2D spline per track:* a cubic spline per track allows sampling at fractional times for sub-frame offsets.
-- *Associate tracks across cameras:* SIFT descriptors at keyframes along each track match the same point between cameras.
-- *Pairwise offset scan:* for each camera pair, find the $\Delta_{ij}$ minimizing the epipolar distance between camera $i$'s points and camera $j$'s spline sampled at $k/f - \Delta$.
+- *Pairwise offset scan:* for each camera pair, find the time offset $\Delta_{ij}$ minimizing the epipolar distance between camera $i$'s tracks and camera $j$'s tracks sampled at $k/f - \Delta$.
 - *Least squares for offsets:* solve $s_j - s_i = \Delta_{ij}$ over all reliable pairs, with $s_0 = 0$.
-- *Bundle adjust (optional):* jointly refine per-track 3D splines and per-camera offsets by minimizing reprojection error.
+
+
+
+**For Future Use:**
+- *Fit 2D spline per track:* a cubic spline per track allows sampling at fractional times for sub-frame offsets.
+- *Bundle adjust (TBD):* jointly refine per-track 3D splines and per-camera offsets by minimizing reprojection error.
+
 
 
 

@@ -1,4 +1,4 @@
-"""Figures of the check scripts, in the temporal figure style (plots.py)."""
+"""Figures of the plot scripts, in the temporal figure style (plots.py)."""
 import os
 from types import ModuleType
 
@@ -6,17 +6,19 @@ import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection
 from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 
 from temporal.scripts.helpers.analysis import (
-    EXAMPLE_DURATION, MOTION_SCALE, TRAIL_FRAMES, example_track, live_counts, offset_ms, pair_offset_frames,
-    track_lengths, trails, true_offsets_frames)
-from temporal.timing_pipeline.plots import ACCENT, INK, MUTED, TRACE, style
-from temporal.timing_pipeline.step0_data.loader import MS_PER_S, Camera
-from temporal.timing_pipeline.step1_tracks.tracker import Tracks, TrackSettings
+    EXAMPLE_DURATION, TRAIL_FRAMES, ReplayHistory, example_track, live_counts, offset_ms, pair_offset_frames,
+    replay_errors, track_lengths, trails, true_offsets_frames, worst_errors)
+from temporal.timing_pipeline.plots import ACCENT, INK, MUTED, PANEL, TRACE, camera_style, style
+from temporal.timing_pipeline.step0_data.loader import MS_PER_S
+from temporal.timing_pipeline.step1_tracks.tracker import MAX_CORNERS, MIN_TRACK_LENGTH, Tracks
 from temporal.timing_pipeline.step2_splines.splines import Splines, evaluate_splines
-from temporal.timing_pipeline.step3_association.association import AssociationSettings, PairOffset
-from temporal.timing_pipeline.step3_association.geometry import viewing_angle
-from temporal.timing_pipeline.step4_offsets.offsets import OffsetSettings, OffsetSolution, camera_scores
+from temporal.timing_pipeline.step3_association.association import PairOffset
+from temporal.timing_pipeline.step4_offsets.offsets import AGREEMENT_TOLERANCE, OffsetSolution, camera_scores
+from temporal.timing_pipeline.step5_replay.replay import UPDATE_INTERVAL
 
 
 #========================================#
@@ -27,31 +29,27 @@ from temporal.timing_pipeline.step4_offsets.offsets import OffsetSettings, Offse
 
 #----------# TEXT #----------#
 
-TITLE_FONT_SIZE = 14        # pt
-PANEL_TITLE_FONT_SIZE = 10  # pt
-NOTE_FONT_SIZE = 9          # pt
-TEXT_LEFT = 0.01            # figure fraction; title and footnote start here
-FOOTNOTE_TOP = -0.01        # figure fraction
+TEXT_LEFT = 0.01            # figure fraction; the title starts here
+NOTE_FONT_SIZE = 9          # pt, for text inside a plot
 
 
 #----------# STACKED ROWS (one row per camera) #----------#
 
 STACKED_WIDTH = 13.0        # in
 ROW_HEIGHT = 0.5            # in per camera
-STACKED_MARGIN = 1.6        # in of height for titles and axis labels
-PEAK_FILL = 0.95            # fraction of a row that the largest value reaches
-FILL_ALPHA = 0.12
+STACKED_MARGIN = 1.6        # in of height for titles, axis labels and the legend
+BAND_TOP = 0.86             # row units above the baseline: the top of the row's gray band; traces clip here
+BAND_BELOW = 0.04           # row units below the baseline: the bottom of the band (the rest is the white gap)
+PEAK_FILL = 0.75            # row units the shared peak level reaches
+FILL_ALPHA = 0.15
 TRACE_WIDTH = 1.1           # pt
-LABEL_HEIGHT = 0.4          # row units above each baseline
-ROW_PADDING_BELOW = 0.2     # row units below the last baseline
-ROW_PADDING_ABOVE = 0.1     # row units above the first row's top
 
 
 #----------# PANEL GRIDS (one panel per camera) #----------#
 
 GRID_COLUMNS = 4
 PANEL_WIDTH = 4.0           # in
-GRID_MARGIN = 1.0           # in of height for the title and footnote
+GRID_MARGIN = 1.0           # in of height for the title and legend
 
 
 
@@ -59,13 +57,15 @@ GRID_MARGIN = 1.0           # in of height for the title and footnote
 #===============# DATA: ALIGNMENT #===============#
 
 PEAK_PERCENTILE = 99.5      # %; sets the shared vertical scale, ignoring rare spikes
-CLIP_FACTOR = 1.3           # values above this many peak levels are clipped
 SCALE_BAR_SMALL = 1.0       # gray levels, used while the peak level is below SCALE_BAR_SWITCH
 SCALE_BAR_LARGE = 2.0       # gray levels
 SCALE_BAR_SWITCH = 3.0      # gray levels
 SCALE_BAR_GAP = 0.3         # s right of the latest sample
 SCALE_BAR_TEXT_GAP = 0.15   # s right of the scale bar
 SCALE_BAR_WIDTH = 2.0       # pt
+CORRECTED_DASH = 3.0        # dash and gap length (line widths) of the two corrected traces
+INJECTED_DASHES = (0, (CORRECTED_DASH, CORRECTED_DASH))                 # injected-corrected trace
+ESTIMATE_DASHES = (CORRECTED_DASH, (CORRECTED_DASH, CORRECTED_DASH))    # shifted one dash, so it fills the gaps
 
 
 
@@ -96,7 +96,7 @@ KNOT_MARKER_SIZE = 6        # pt
 
 #===============# ASSOCIATION #===============#
 
-CURVE_COLUMNS = 6                   # panels per row in the vote-curve grids (Steps 3 and 4)
+CURVE_COLUMNS = 6                   # panels per row in the vote-curve grids
 CURVE_PANEL_WIDTH = 3.0             # in
 CURVE_PANEL_HEIGHT = 1.8            # in
 TRUTH_DASH = (0, (3, 2))            # injected offset: dashed as well as orange
@@ -114,8 +114,10 @@ PEAK_MARKER_SIZE = 25               # pt^2, scatter marker area
 SCORE_COLUMNS = 4                   # panels per row in the score-slice grid
 SCORE_PANEL_HEIGHT = 1.8            # in
 ERROR_ROW_HEIGHT = 0.35             # in per camera
-ERROR_MARGIN = 1.6                  # in of height for titles and axis labels
+ERROR_MARGIN = 1.6                  # in of height for titles, axis labels and the legend
 ERROR_PANEL_WIDTH = 6.0             # in
+RING_SIZE = 60                      # pt^2, the solved estimate's hollow ring (larger than the plain x inside it)
+RING_WIDTH = 1.4                    # pt
 HALF_FRAME_ALPHA = 0.15             # shading of the +/- half-frame band (whole-frame resolution)
 MATRIX_CELL = 0.6                   # in per camera
 MATRIX_MARGIN = 2.0                 # in for labels, legend and colour bar
@@ -123,13 +125,26 @@ MATRIX_ERROR_RANGE = 10             # frames; the error colours clip beyond +/- 
 MATRIX_COLORMAP = "RdBu_r"          # diverging: blue early, red late
 MATRIX_TEXT_SIZE = 7                # pt
 STATUS_ALPHA = 0.35                 # fill of the lower triangle's status cells
-CAMERA_COLORMAP = "tab20"           # one colour per camera in the timeline
 TIMELINE_ROW_HEIGHT = 0.45          # in per camera
 TIMELINE_WIDTH = 13.0               # in
 SPAN_WIDTH = 2.5                    # pt
 ESTIMATE_DROP = 0.25                # row units the estimated span sits below the true one
-ESTIMATE_DASH = (0, (4, 2))         # estimated span: dashed
 TEXT_GAP = 0.15                     # s right of the latest span end, for the error text
+HEADER_RISE = 0.5                   # row units above the top row, for the error column's header
+
+
+
+
+#===============# REPLAY #===============#
+
+REPLAY_WIDTH = 11.0                 # in
+REPLAY_HEIGHT = 7.0                 # in, both panels
+REPLAY_ZOOM = 3.0                   # frames; the lower panel shows errors within +/- this
+HALF_FRAME = 0.5                    # frames; the shaded band (whole-frame resolution)
+REPLAY_MARKER_SIZE = 3.0            # pt, one dot per estimate
+LIVE_PAUSE = 0.1                    # s; lets the live window draw after each update
+RUNS_WIDTH = 11.0                   # in, the replay-runs figures
+RUNS_HEIGHT = 4.5                   # in
 
 
 
@@ -140,15 +155,50 @@ TEXT_GAP = 0.15                     # s right of the latest span end, for the er
 # SHARED
 #========================================#
 
-def _label_rows(ax: Axes, labels: list[str]) -> None:
-    """Label a stacked-rows axis: one monospace label per row (baseline at -row), and its limits."""
-    ax.set_yticks([-row + LABEL_HEIGHT for row in range(len(labels))], labels, fontfamily="monospace")
-    ax.set_ylim(-(len(labels) - 1) - ROW_PADDING_BELOW, 1 + ROW_PADDING_ABOVE)
+#----------# LEGEND KEYS #----------#
+
+def _key_line(label: str, color: str, linestyle="solid", marker: str | None = None,
+              markersize: float | None = None) -> Line2D:
+    """A legend entry for a line (or a marker alone, with linestyle "none")."""
+    return Line2D([], [], color=color, linestyle=linestyle, marker=marker, markersize=markersize,
+                  linewidth=TRACE_WIDTH, label=label)
+
+
+def _key_dot(label: str, color: str, hollow: bool = False) -> Line2D:
+    """A legend entry for a dot marker."""
+    return Line2D([], [], linestyle="none", marker="o", color=color, label=label,
+                  markerfacecolor="none" if hollow else color)
+
+
+def _key_patch(label: str, color: str, alpha: float) -> Patch:
+    """A legend entry for a shaded area."""
+    return Patch(color=color, alpha=alpha, linewidth=0, label=label)
+
+
+def _bottom_legend(fig: Figure, handles: list) -> None:
+    """One row of legend entries, centred under the plots (constrained layout makes room for it)."""
+    fig.legend(handles=handles, loc="outside lower center", ncol=len(handles))
+
+
+
+
+#----------# LAYOUT #----------#
+
+def _stacked_rows(axes: list[Axes], labels: list[str]) -> None:
+    """Stacked-rows axes (row r's baseline at -r): a gray band per row on white, one label per row on the first."""
+    for ax in axes:
+        ax.set_facecolor("white")
+        ax.grid(axis="y", visible=False)
+        for row in range(len(labels)):
+            ax.axhspan(-row - BAND_BELOW, -row + BAND_TOP, color=PANEL, linewidth=0, zorder=0)
+    middle = (BAND_TOP - BAND_BELOW) / 2                        # row units above the baseline
+    axes[0].set_yticks([-row + middle for row in range(len(labels))], labels, fontfamily="monospace")
+    axes[0].set_ylim(-(len(labels) - 1) - BAND_BELOW, BAND_TOP)
 
 
 def _panel_grid(plt: ModuleType, n_panels: int, panel_height: float, columns: int = GRID_COLUMNS,
                 panel_width: float = PANEL_WIDTH, shared: bool = False) -> tuple[Figure, np.ndarray]:
-    """A grid of `columns` panels per row (sizes in in), with room for the title and footnote -> (fig, axes).
+    """A grid of `columns` panels per row (sizes in in), with room for the title and legend -> (fig, axes).
 
     shared: one x and one y scale for every panel (label them with _label_outer).
     """
@@ -173,12 +223,33 @@ def _label_outer(axes: np.ndarray, n_panels: int, xlabel: str, ylabel: str) -> N
             ax.set_ylabel(ylabel if left else "")
 
 
+def _finish(fig: Figure, plt: ModuleType, title: str, figure_path: str, legend: list | None = None) -> None:
+    """Add the left-aligned title and (if given) the bottom legend, save and close a figure."""
+    fig.suptitle(title, x=TEXT_LEFT, ha="left")
+    if legend:
+        _bottom_legend(fig, legend)
+    os.makedirs(os.path.dirname(figure_path), exist_ok=True)
+    fig.savefig(figure_path)
+    plt.close(fig)
+    print(f"  saved {os.path.normpath(figure_path)}")
+
+
+
+
+#----------# VOTE CURVES #----------#
+
 def _draw_curve(ax: Axes, x: np.ndarray, y: np.ndarray, truth: float) -> None:
     """One vote curve: filled trace, the mean level (1, dotted) and the injected offset (dashed orange)."""
     ax.fill_between(x, 0, y, color=TRACE, alpha=FILL_ALPHA, linewidth=0)
     ax.plot(x, y, color=TRACE, linewidth=TRACE_WIDTH)
     ax.axhline(1.0, color=MUTED, linestyle=FLOOR_DASH, linewidth=TRUTH_WIDTH)
     ax.axvline(truth, color=ACCENT, linestyle=TRUTH_DASH, linewidth=TRUTH_WIDTH)
+
+
+def _curve_keys() -> list:
+    """Legend entries shared by the vote-curve grids."""
+    return [_key_line("Votes / Mean", TRACE), _key_line("Mean Level", MUTED, FLOOR_DASH),
+            _key_line("True Offset", ACCENT, TRUTH_DASH)]
 
 
 def _curve_limits(axes: np.ndarray, results: dict[tuple[str, str], PairOffset]) -> None:
@@ -188,18 +259,6 @@ def _curve_limits(axes: np.ndarray, results: dict[tuple[str, str], PairOffset]) 
     axes.flat[0].set_ylim(0, CURVE_HEADROOM * top)
     axes.flat[0].set_xlim(-reach, reach)
     axes.flat[0].set_xticks(np.arange(-reach + CURVE_TICK_STEP, reach, CURVE_TICK_STEP))
-
-
-def _finish(fig: Figure, plt: ModuleType, title: str, footnote: str, figure_path: str) -> None:
-    """Add the left-aligned title and footnote, lay out, save and close a figure."""
-    fig.suptitle(title, x=TEXT_LEFT, ha="left", fontsize=TITLE_FONT_SIZE, fontweight="bold")
-    fig.text(TEXT_LEFT, FOOTNOTE_TOP, footnote, color=MUTED, fontsize=NOTE_FONT_SIZE,
-             ha="left", va="top")
-    fig.tight_layout()
-    os.makedirs(os.path.dirname(figure_path), exist_ok=True)
-    fig.savefig(figure_path)
-    plt.close(fig)
-    print(f"  saved {os.path.normpath(figure_path)}")
 
 
 
@@ -212,70 +271,73 @@ def _finish(fig: Figure, plt: ModuleType, title: str, footnote: str, figure_path
 
 def plot_alignment(signals: dict[str, tuple], injected: dict, figure_path: str,
                    estimated: dict[str, float] | None = None) -> None:
-    """Stacked motion traces on each camera's own clock, corrected by the injected s, and (if given) by an estimate.
+    """Stacked motion traces on each camera's own clock, and corrected by the injected s (and, if given, an estimate).
 
-    estimated: {cam: s (s)} relative to the reference, e.g. Step 4's OffsetSolution.offsets.
+    estimated: {cam: s (s)} relative to the reference, e.g. Step 4's OffsetSolution.offsets. Both corrections
+    then share the second column, both dashed, the estimate's gray dashes in the gaps of the injected ones, so a
+    good estimate makes one solid two-tone line.
     """
     plt = style()
     cams = list(signals)
     reference = injected["reference"]
 
-    # Columns: (title, x label, shift per camera in s)
-    columns = [("Each camera's own clock", "local time  t  (s)", {cam: 0.0 for cam in cams}),
-               ("Corrected by the injected offset", "true time  t - s  (s)", injected["offset_s"])]
-    if estimated is not None:
-        # NOTE: an estimate is relative to the reference, so with a nonzero reference offset this
-        # column is shifted by a constant from the injected one
-        columns.append(("Corrected by the Step 4 estimate", "t - estimated s  (s)", estimated))
+    # Columns: (title, x label, curves); a curve is (shift per camera in s, line style, colour), filled if alone.
+    # Colour None = the camera's own (orange reference, blue others)
+    own_clock = [({cam: 0.0 for cam in cams}, "solid", None)]
+    if estimated is None:
+        columns = [("Own Clock", "Local Time  t  (s)", own_clock),
+                   ("Corrected by the Injected Offset", "True Time  t - s  (s)",
+                    [(injected["offset_s"], "solid", None)])]
+    else:
+        # The estimate is relative to the reference, so it is placed using the reference's injected offset;
+        # gray dashes in the gaps of the camera-coloured ones, so where the two agree they make one two-tone line
+        reference_s = injected["offset_s"][reference]                                       # s
+        placed = {cam: estimated[cam] + reference_s for cam in cams}                        # s
+        columns = [("Own Clock", "Local Time  t  (s)", own_clock),
+                   ("Corrected", "True Time  t - s  (s)", [(injected["offset_s"], INJECTED_DASHES, None),
+                                                            (placed, ESTIMATE_DASHES, MUTED)])]
     fig, axes = plt.subplots(1, len(columns), sharey=True,
-                             figsize=(STACKED_WIDTH * len(columns) / 2, ROW_HEIGHT * len(cams) + STACKED_MARGIN))
+                             figsize=(STACKED_WIDTH, ROW_HEIGHT * len(cams) + STACKED_MARGIN))
 
     # One vertical scale for every camera (gray levels), so heights compare directly
     peak = max(np.nanpercentile(signals[cam][1], PEAK_PERCENTILE) for cam in cams)  # gray levels
     rows_per_level = PEAK_FILL / peak
 
-    # Traces: one row per camera, baseline at -row
+    # Traces: one row per camera, baseline at -row, clipped at the band's top
     for row, cam in enumerate(cams):
         times, energy, _ = signals[cam]
-        heights = -row + rows_per_level * np.minimum(energy, CLIP_FACTOR * peak)
-        color = ACCENT if cam == reference else TRACE
-        for ax, (_, _, shifts) in zip(axes, columns):
-            ax.fill_between(times - shifts[cam], -row, heights, color=color, alpha=FILL_ALPHA, linewidth=0)
-            ax.plot(times - shifts[cam], heights, color=color, linewidth=TRACE_WIDTH)
+        heights = -row + np.minimum(rows_per_level * energy, BAND_TOP)
+        camera_color = ACCENT if cam == reference else TRACE
+        for ax, (_, _, curves) in zip(axes, columns):
+            for shifts, linestyle, curve_color in curves:
+                color = camera_color if curve_color is None else curve_color
+                if len(curves) == 1:
+                    ax.fill_between(times - shifts[cam], -row, heights, color=color, alpha=FILL_ALPHA, linewidth=0)
+                ax.plot(times - shifts[cam], heights, color=color, linewidth=TRACE_WIDTH, linestyle=linestyle)
 
-    # Labels: same width in monospace so the columns line up; the reference is marked by colour
-    labels = [f"{cam}   {offset_ms(injected, cam):+5.0f} ms" for cam in cams]
+    # Labels: same width in monospace so the columns line up
+    labels = [f"{cam}  {offset_ms(injected, cam):+5.0f} ms" for cam in cams]
     if estimated is not None:
-        labels = [f"{label}  est {estimated[cam] * MS_PER_S:+5.0f} ms" for label, cam in zip(labels, cams)]
-    _label_rows(axes[0], labels)
-    axes[0].get_yticklabels()[cams.index(reference)].set_color(ACCENT)
+        labels = [f"{label}  Est {estimated[cam] * MS_PER_S:+5.0f} ms" for label, cam in zip(labels, cams)]
+    _stacked_rows(axes, labels)
     for ax, (title, xlabel, _) in zip(axes, columns):
         ax.set_title(title)
         ax.set_xlabel(xlabel)
-        ax.spines["left"].set_visible(False)
 
     # Scale bar at the right of the last panel, on the top row
-    last_shifts = columns[-1][2]
     bar_levels = SCALE_BAR_SMALL if peak < SCALE_BAR_SWITCH else SCALE_BAR_LARGE   # gray levels
-    bar_x = max((signals[cam][0] - last_shifts[cam]).max() for cam in cams) + SCALE_BAR_GAP
+    bar_x = max((signals[cam][0] - shifts[cam]).max() for shifts, _, _ in columns[-1][2] for cam in cams) + SCALE_BAR_GAP
     bar_top = bar_levels * rows_per_level
     axes[-1].plot([bar_x, bar_x], [0, bar_top], color=MUTED, linewidth=SCALE_BAR_WIDTH,
                   solid_capstyle="butt", clip_on=False)
     axes[-1].text(bar_x + SCALE_BAR_TEXT_GAP, bar_top / 2,
-                  f"{bar_levels:g} gray\nlevel{'s' if bar_levels != 1 else ''}",
+                  f"{bar_levels:g} Gray\nLevel{'s' if bar_levels != 1 else ''}",
                   color=MUTED, fontsize=NOTE_FONT_SIZE, va="center", ha="left", clip_on=False)
 
-    title = ("Injected timing offsets: frame-to-frame motion per camera" if estimated is None
-             else "Step 4 estimate against the injected offsets: frame-to-frame motion per camera")
-    _finish(fig, plt, title,
-            f"Height: mean |brightness change| between consecutive frames (gray image at "
-            f"{MOTION_SCALE:g}x size), same scale for every camera.  "
-            "Gaps are blank filler frames (dropped by the recorder).\n"
-            f"Orange: reference camera {reference} (s = 0).  "
-            f"Convention: {injected['convention']}.  Offsets ~ N(0, {injected['std_s']} s), "
-            f"|s| <= {injected['max_offset_s']} s, seed {injected['seed']}, "
-            f"rounded to whole frames at {injected['fps']:.2f} fps.",
-            figure_path)
+    keys = [_key_line(f"Reference Camera ({reference})", ACCENT), _key_line("Other Cameras", TRACE)]
+    if estimated is not None:
+        keys += [_key_line("True", TRACE, INJECTED_DASHES), _key_line("Estimate", MUTED, ESTIMATE_DASHES)]
+    _finish(fig, plt, "Frame-to-Frame Motion per Camera", figure_path, keys)
 
 
 
@@ -300,19 +362,15 @@ def plot_overlay(frames: dict[str, np.ndarray], shown_k: dict[str, int], tracks:
         ax.imshow(frames[cam], cmap="gray", vmin=0, vmax=GRAY_MAX, alpha=IMAGE_ALPHA)
         ax.add_collection(LineCollection(segments, colors=TRACE, linewidths=TRAIL_WIDTH))
         ax.scatter(heads[:, 0], heads[:, 1], s=HEAD_SIZE, color=ACCENT, linewidths=0)
-        ax.set_title(f"{cam}   {len(heads)} live   t = {shown_k[cam] / tracks[cam].fps:.2f} s",
-                     fontsize=PANEL_TITLE_FONT_SIZE)
+        ax.set_title(f"{cam}  {len(heads)} Live Tracks")
     for ax in axes.flat:
         ax.set_axis_off()
 
-    _finish(fig, plt, "KLT tracks per camera",
-            f"Blue: each live track's last {TRAIL_FRAMES} frames.  Orange: its current point.  "
-            "Static points show as dots; every track is kept.  t is the camera's own clock.",
-            figure_path)
+    _finish(fig, plt, "Tracked Points per Camera", figure_path,
+            [_key_line(f"Last {TRAIL_FRAMES} Frames of a Track", TRACE), _key_dot("Current Point", ACCENT)])
 
 
-def plot_stats(tracks: dict[str, Tracks], windows: dict[str, dict[str, int]],
-               settings: TrackSettings, figure_path: str) -> None:
+def plot_stats(tracks: dict[str, Tracks], windows: dict[str, dict[str, int]], figure_path: str) -> None:
     """Live tracks over each camera's own clock (left) and track-length distributions (right)."""
     plt = style()
     cams = list(tracks)
@@ -320,9 +378,9 @@ def plot_stats(tracks: dict[str, Tracks], windows: dict[str, dict[str, int]],
         1, 2, sharey=True, gridspec_kw=dict(width_ratios=STATS_WIDTH_RATIOS),
         figsize=(STACKED_WIDTH, ROW_HEIGHT * len(cams) + STACKED_MARGIN))
 
-    # Shared scales: a full row is the corner cap (left) or the largest bin fraction (right)
-    rows_per_track = PEAK_FILL / settings.max_corners
-    bins = np.geomspace(settings.min_track_length, windows[cams[0]]["n"], N_LENGTH_BINS + 1)
+    # Shared scales: PEAK_FILL is the corner cap (left) or the largest bin fraction (right)
+    rows_per_track = PEAK_FILL / MAX_CORNERS
+    bins = np.geomspace(MIN_TRACK_LENGTH, windows[cams[0]]["n"], N_LENGTH_BINS + 1)
     lengths = {cam: track_lengths(tracks[cam]) for cam in cams}
     fractions = {cam: np.histogram(lengths[cam], bins)[0] / max(len(lengths[cam]), 1) for cam in cams}
     rows_per_fraction = PEAK_FILL / max(fraction.max() for fraction in fractions.values())
@@ -342,23 +400,15 @@ def plot_stats(tracks: dict[str, Tracks], windows: dict[str, dict[str, int]],
         length_ax.stairs(histogram, bins, baseline=-row, color=TRACE, linewidth=TRACE_WIDTH)
 
     # Axes
-    _label_rows(time_ax, [f"{cam}  {len(lengths[cam]):5d} tracks" for cam in cams])
-    time_ax.set_title("Live tracks")
-    time_ax.set_xlabel("local time  t  (s)")
+    _stacked_rows([time_ax, length_ax], [f"{cam}  {len(lengths[cam]):5d} Tracks" for cam in cams])
+    time_ax.set_title(f"Live Tracks (Cap {MAX_CORNERS})")
+    time_ax.set_xlabel("Local Time  t  (s)")
     length_ax.set_xscale("log")
-    length_ax.set_title("Track length")
-    length_ax.set_xlabel("observations per track")
-    for ax in (time_ax, length_ax):
-        ax.spines["left"].set_visible(False)
+    length_ax.set_title("Share of Tracks by Length")
+    length_ax.set_xlabel("Observations per Track")
 
-    _finish(fig, plt, "KLT tracks per camera: coverage and lifetimes",
-            f"Left: tracks alive at each frame; a full row is the cap of {settings.max_corners}.  "
-            f"Orange ticks: blank filler frames (gaps in the trace); runs up to {settings.max_bridge} "
-            "are bridged, longer ones end every track.\n"
-            f"Right: fraction of each camera's tracks per length bin, same scale for every camera.  "
-            f"Downscale {settings.downscale}, top-up every {settings.detect_every} frames, "
-            f"FB error <= {settings.max_fb_error} px.",
-            figure_path)
+    _finish(fig, plt, "Track Coverage and Length per Camera", figure_path,
+            [_key_line("Blank Frame", ACCENT, "none", "|", BLANK_MARKER_SIZE)])
 
 
 
@@ -394,26 +444,21 @@ def plot_examples(tracks: dict[str, Tracks], splines: dict[str, Splines], figure
 
         # x and y about the shown samples' mean, so both fit one axis
         mean = camera_tracks.xy_undistorted[shown].mean(axis=0)                        # px
-        for axis, (label, color) in enumerate([("x", TRACE), ("y", ACCENT)]):
-            ax.plot(curve_times, curve[:, axis] - mean[axis], color=color, linewidth=CURVE_WIDTH,
-                    label=label)
+        for axis, color in enumerate([TRACE, ACCENT]):
+            ax.plot(curve_times, curve[:, axis] - mean[axis], color=color, linewidth=CURVE_WIDTH)
             ax.scatter(camera_tracks.times[shown], camera_tracks.xy_undistorted[shown, axis] - mean[axis],
                        s=SAMPLE_SIZE, color=color, linewidths=0)
         ax.plot(knots, np.full(len(knots), ax.get_ylim()[0]), linestyle="none", marker="|",
                 markersize=KNOT_MARKER_SIZE, color=MUTED)
-        ax.set_title(f"{cam}  track {track_id}  fit RMS {camera_splines.fit_rms[index]:.2f} px",
-                     fontsize=PANEL_TITLE_FONT_SIZE)
-        ax.set_xlabel("local time  t  (s)")
-        ax.set_ylabel("px about mean")
-    axes.flat[0].legend(loc="upper right")
+        ax.set_title(f"{cam}  Track {track_id}  RMS {camera_splines.fit_rms[index]:.2f} px")
+        ax.set_xlabel("Local Time  t  (s)")
+        ax.set_ylabel("Position About Mean  (px)")
     for ax in axes.flat[len(cams):]:
         ax.set_axis_off()
 
-    _finish(fig, plt, "Track splines: least-squares cubic B-splines",
-            "Each panel: the camera's fastest track (median speed) of those at least "
-            f"{EXAMPLE_DURATION:g} s long, its middle {EXAMPLE_DURATION:g} s.  "
-            "Dots: undistorted samples.  Lines: the spline.  Gray ticks: knots.",
-            figure_path)
+    _finish(fig, plt, "Spline Fits to Example Tracks", figure_path,
+            [_key_line("X", TRACE), _key_line("Y", ACCENT), _key_dot("Samples", MUTED),
+             _key_line("Knots", MUTED, "none", "|", KNOT_MARKER_SIZE)])
 
 
 
@@ -424,28 +469,18 @@ def plot_examples(tracks: dict[str, Tracks], splines: dict[str, Splines], figure
 # ASSOCIATION
 #========================================#
 
-def plot_vote_curves(results: dict[tuple[str, str], PairOffset], injected: dict, cameras: dict[str, Camera],
-                     settings: AssociationSettings, figure_path: str) -> None:
+def plot_vote_curves(results: dict[tuple[str, str], PairOffset], injected: dict, figure_path: str) -> None:
     """One panel per camera pair, on one shared scale: normalized votes against the tested pair offset."""
     plt = style()
     fig, axes = _panel_grid(plt, len(results), CURVE_PANEL_HEIGHT, CURVE_COLUMNS, CURVE_PANEL_WIDTH, shared=True)
     for ax, ((cam_i, cam_j), result) in zip(axes.flat, results.items()):
         _draw_curve(ax, result.offsets, result.normalized_votes, pair_offset_frames(injected, cam_i, cam_j))
         ax.scatter([result.peak_frames], [result.strength], s=PEAK_MARKER_SIZE, color=TRACE, zorder=3)
-        ax.set_title(f"{cam_i}-{cam_j}  {viewing_angle(cameras[cam_i], cameras[cam_j]):.0f} deg  "
-                     f"strength {result.strength:.1f}", fontsize=PANEL_TITLE_FONT_SIZE)
+        ax.set_title(f"{cam_i}-{cam_j}")
     _curve_limits(axes, results)
-    _label_outer(axes, len(results), "pair offset  s_j - s_i  (frames)", "votes / mean")
+    _label_outer(axes, len(results), "Pair Offset  s_j - s_i  (Frames)", "Votes / Mean")
 
-    _finish(fig, plt, "Pairwise offsets: epipolar votes per camera pair",
-            "Votes: each moving track of camera i spreads one vote over the offsets where some moving track "
-            f"of j stays within {settings.epipolar_tolerance:g} px of its epipolar line"
-            f"{' (+ speed allowance)' if settings.speed_allowance else ''} for most of their overlap; "
-            "shown over their mean (dotted: 1), on one scale for every pair.\n"
-            "Dashed orange: the injected offset.  Dot: the peak.  "
-            "Strength: peak votes / mean votes.  Pairs in camera order.",
-            figure_path)
-
+    _finish(fig, plt, "Epipolar Inlier Count by Offset", figure_path, _curve_keys() + [_key_dot("Peak", TRACE)])
 
 
 
@@ -458,7 +493,7 @@ def plot_vote_curves(results: dict[tuple[str, str], PairOffset], injected: dict,
 
 def _status(rank: int, kept: bool) -> str:
     """A pair's part in the solution, in words."""
-    return "rejected" if not kept else ("top" if rank == 0 else "lower peak")
+    return "Rejected" if not kept else ("Top Peak" if rank == 0 else "Lower Peak")
 
 
 def plot_offset_curves(results: dict[tuple[str, str], PairOffset], solution: OffsetSolution, injected: dict,
@@ -474,21 +509,20 @@ def plot_offset_curves(results: dict[tuple[str, str], PairOffset], solution: Off
         ax.scatter([result.peak_frames - solved], [result.strength], s=PEAK_MARKER_SIZE, color=MUTED, zorder=3)
         if fit.kept:
             ax.scatter([fit.peak - solved], [fit.strength], s=PEAK_MARKER_SIZE, color=TRACE, zorder=4)
-        ax.set_title(f"{cam_i}-{cam_j}  {_status(fit.rank, fit.kept)}", fontsize=PANEL_TITLE_FONT_SIZE,
+
+        # The status only when it is not the usual one
+        status = _status(fit.rank, fit.kept)
+        ax.set_title(f"{cam_i}-{cam_j}" + ("" if fit.kept and fit.rank == 0 else f"  ({status})"),
                      color=INK if fit.kept else MUTED)
     _curve_limits(axes, results)
-    _label_outer(axes, len(results), "pair offset - solved  (frames)", "votes / mean")
+    _label_outer(axes, len(results), "Pair Offset - Solved  (Frames)", "Votes / Mean")
 
-    _finish(fig, plt, "Step 4: every pair's votes, centred on the solved offsets",
-            "x = tested pair offset minus the solved s_j - s_i, so a pair that agrees with the solution peaks at 0.  "
-            "y = votes / mean votes (dotted: 1), one scale for every pair.\n"
-            "Dashed orange: the injected offset.  Gray dot: the pair's top peak.  Blue dot: the candidate peak "
-            "used in the refit (on the gray one when it is the top peak).  Pairs in camera order.",
-            figure_path)
+    _finish(fig, plt, "Epipolar Inlier Count Around the Solved Offset", figure_path,
+            _curve_keys() + [_key_dot("Top Peak", MUTED), _key_dot("Peak Used", TRACE)])
 
 
 def plot_score_slices(results: dict[tuple[str, str], PairOffset], solution: OffsetSolution, injected: dict,
-                      settings: OffsetSettings, figure_path: str) -> None:
+                      figure_path: str) -> None:
     """One panel per camera (after the reference): the curve score as that camera alone moves over the grid."""
     plt = style()
     cams = solution.cams[1:]
@@ -505,18 +539,15 @@ def plot_score_slices(results: dict[tuple[str, str], PairOffset], solution: Offs
 
         # Where RANSAC left the camera, if the ascent moved it
         start = solution.ransac_offsets[cam]                                        # frames
-        if abs(start - solved) > settings.agreement_tolerance:
+        if abs(start - solved) > AGREEMENT_TOLERANCE:
             start_score = camera_scores(results, solution.offsets_frames, cam, np.array([start]))[0] - at_solution
             ax.scatter([start], [start_score], s=PEAK_MARKER_SIZE, facecolors="none", edgecolors=MUTED, zorder=3)
-        ax.set_title(f"{cam}  error {solved - truth[cam]:+.2f} frames", fontsize=PANEL_TITLE_FONT_SIZE)
-    _label_outer(axes, len(cams), f"camera offset  s - s_{solution.cams[0]}  (frames)", "score - score at solution")
+        ax.set_title(f"{cam}  Error {solved - truth[cam]:+.2f} Frames")
+    _label_outer(axes, len(cams), f"Camera Offset  s - s_{solution.cams[0]}  (Frames)", "Score - Score at Solution")
 
-    _finish(fig, plt, "Step 4: the curve score as one camera moves, the others held at the solution",
-            "Score: the camera's pairs' votes / mean votes at the pair offsets it implies (what the coordinate "
-            "ascent maximizes); 0 at the solution (blue dot), one scale for every camera.\n"
-            "Dashed orange: the injected offset.  Hollow gray dot: where RANSAC's best tree put the camera, "
-            "when the ascent moved it.  A second high ridge means a rival offset.",
-            figure_path)
+    _finish(fig, plt, "Score by Camera Offset", figure_path,
+            [_key_line("Score", TRACE), _key_line("True Offset", ACCENT, TRUTH_DASH), _key_dot("Solution", TRACE),
+             _key_dot("RANSAC Start", MUTED, hollow=True)])
 
 
 def plot_offset_errors(solution: OffsetSolution, baseline: dict[str, float], injected: dict,
@@ -533,28 +564,25 @@ def plot_offset_errors(solution: OffsetSolution, baseline: dict[str, float], inj
 
     # Left: both fits, in frames
     axes[0].axvline(0.0, color=MUTED, linewidth=TRUTH_WIDTH)
-    axes[0].scatter(plain, rows, marker="x", color=MUTED, label="plain least squares (every top peak)", zorder=3)
-    axes[0].scatter(solved, rows, s=PEAK_MARKER_SIZE, color=TRACE, label="solved", zorder=4)
-    axes[0].set_xlabel("error  (frames)")
-    axes[0].set_title("Solved and plain")
-    axes[0].legend(loc="lower right", bbox_to_anchor=(1.0, 1.0), ncol=2, fontsize=NOTE_FONT_SIZE)
+    # Solved as a hollow ring, so the plain x stays visible where the two agree
+    axes[0].scatter(plain, rows, marker="x", color=MUTED, zorder=3)
+    axes[0].scatter(solved, rows, s=RING_SIZE, facecolors="none", edgecolors=TRACE, linewidths=RING_WIDTH, zorder=4)
+    axes[0].set_xlabel("Error  (Frames)")
+    axes[0].set_title("Solved and Plain Least Squares")
 
     # Right: the solved error in ms, with the whole-frame resolution band
     half_frame = MS_PER_S / (2 * solution.fps)                                              # ms
     axes[1].axvspan(-half_frame, half_frame, color=MUTED, alpha=HALF_FRAME_ALPHA, linewidth=0)
     axes[1].axvline(0.0, color=MUTED, linewidth=TRUTH_WIDTH)
-    axes[1].scatter(solved / solution.fps * MS_PER_S, rows, s=PEAK_MARKER_SIZE, color=TRACE, zorder=4)
-    axes[1].set_xlabel("error  (ms)")
-    axes[1].set_title("Solved, zoomed")
+    axes[1].scatter(solved / solution.fps * MS_PER_S, rows, s=RING_SIZE, facecolors="none", edgecolors=TRACE,
+                    linewidths=RING_WIDTH, zorder=4)
+    axes[1].set_xlabel("Error  (ms)")
+    axes[1].set_title("Solved")
 
     axes[0].set_yticks(rows, cams, fontfamily="monospace")
-    axes[0].get_yticklabels()[0].set_color(ACCENT)
-    for ax in axes:
-        ax.spines["left"].set_visible(False)
-    _finish(fig, plt, "Step 4: camera offset errors against the injected offsets",
-            f"Error = estimate - truth, both relative to the reference {cams[0]} (orange, exact by definition).  "
-            f"Gray band: +/- half a frame ({half_frame:.1f} ms), the resolution of whole-frame pair peaks.",
-            figure_path)
+    _finish(fig, plt, "Camera Offset Error", figure_path,
+            [_key_dot("Solved", TRACE, hollow=True), _key_line("Plain Least Squares", MUTED, "none", "x"),
+             _key_patch(f"+/- Half a Frame ({half_frame:.1f} ms)", MUTED, HALF_FRAME_ALPHA)])
 
 
 def plot_pair_matrix(results: dict[tuple[str, str], PairOffset], solution: OffsetSolution, injected: dict,
@@ -565,7 +593,7 @@ def plot_pair_matrix(results: dict[tuple[str, str], PairOffset], solution: Offse
     index = {cam: position for position, cam in enumerate(cams)}
     size = MATRIX_CELL * len(cams) + MATRIX_MARGIN
     fig, ax = plt.subplots(figsize=(size, size))
-    status_colors = {"top": TRACE, "lower peak": ACCENT, "rejected": MUTED}
+    status_colors = {"Top Peak": TRACE, "Lower Peak": ACCENT, "Rejected": MUTED}     # keys as _status gives them
 
     # Upper triangle: top peak - truth (frames), clipped colours
     errors = np.full((len(cams), len(cams)), np.nan)
@@ -585,51 +613,152 @@ def plot_pair_matrix(results: dict[tuple[str, str], PairOffset], solution: Offse
                                    color=status_colors[_status(fit.rank, fit.kept)]))
         ax.text(column, row, f"{fit.residual:+.1f}", ha="center", va="center", fontsize=MATRIX_TEXT_SIZE)
 
-    ax.xaxis.tick_top()                 # camera names above, the legend below
+    ax.xaxis.tick_top()                 # camera names above, the caption and legend below
     ax.set_xticks(range(len(cams)), cams, rotation=90, fontfamily="monospace")
     ax.set_yticks(range(len(cams)), cams, fontfamily="monospace")
+    ax.set_xlabel("Above the Diagonal: Top Peak - Truth;  Below: Status and Residual  (Frames)")
     ax.grid(False)
-    for spine in ax.spines.values():
-        spine.set_visible(False)
-    fig.colorbar(image, ax=ax, shrink=0.6, label="top peak - truth  (frames)")
-    ax.legend(handles=[plt.Rectangle((0, 0), 1, 1, color=color, alpha=STATUS_ALPHA, label=status)
-                       for status, color in status_colors.items()],
-              loc="upper left", bbox_to_anchor=(0.0, -0.02), ncol=len(status_colors), fontsize=NOTE_FONT_SIZE)
-    _finish(fig, plt, "Step 4: every camera pair",
-            "Above the diagonal (row i, column j): Step 3's top peak - the injected pair offset (frames); "
-            f"colours clip at +/-{MATRIX_ERROR_RANGE}.\n"
-            "Below it (row j, column i): the pair's part in the solution (colour) and its residual, "
-            "used peak - solved offset (frames).  Blank: pair not scanned.",
-            figure_path)
+    fig.colorbar(image, ax=ax, shrink=0.6, label="Top Peak - Truth  (Frames)").outline.set_visible(False)
+    _finish(fig, plt, "Pair Offset Error and Solution Status", figure_path,
+            [_key_patch(status, color, STATUS_ALPHA) for status, color in status_colors.items()])
 
 
 def plot_timeline(solution: OffsetSolution, injected: dict, frames: range, figure_path: str) -> None:
-    """One row per camera: the scanned window placed in true time by the injected offset (solid) and the estimate (dashed)."""
+    """One row per camera: the scanned window placed in true time by the injected offset and by the estimate."""
     plt = style()
     cams = solution.cams
-    colormap = plt.get_cmap(CAMERA_COLORMAP)
     fig, ax = plt.subplots(figsize=(TIMELINE_WIDTH, TIMELINE_ROW_HEIGHT * len(cams) + STACKED_MARGIN))
     local = np.array([frames.start, frames.stop - 1]) / solution.fps                       # s, local time
     # NOTE: estimates are relative to the reference; placed using the reference's injected offset
     reference_s = injected["offset_s"][cams[0]]                                               # s
     ends = []
     for row, cam in enumerate(cams):
-        color = colormap(row % colormap.N)
         true_span = local - injected["offset_s"][cam]
         estimated_span = local - (solution.offsets[cam] + reference_s)
-        ax.plot(true_span, [-row, -row], color=color, linewidth=SPAN_WIDTH, solid_capstyle="butt")
-        ax.plot(estimated_span, [-row - ESTIMATE_DROP] * 2, color=color, linewidth=SPAN_WIDTH,
-                linestyle=ESTIMATE_DASH, dash_capstyle="butt")
+        ax.plot(true_span, [-row, -row], color=MUTED, linewidth=SPAN_WIDTH, solid_capstyle="butt")
+        ax.plot(estimated_span, [-row - ESTIMATE_DROP] * 2, color=TRACE, linewidth=SPAN_WIDTH,
+                solid_capstyle="butt")
         ends.append(max(true_span[1], np.nan_to_num(estimated_span[1])))
+
+    # Error column at the right, with a header
+    text_x = max(ends) + TEXT_GAP                                                             # s
     for row, cam in enumerate(cams):
         error = (solution.offsets[cam] + reference_s - injected["offset_s"][cam]) * MS_PER_S    # ms
-        ax.text(max(ends) + TEXT_GAP, -row - ESTIMATE_DROP / 2, f"{error:+6.1f} ms", color=MUTED,
+        ax.text(text_x, -row - ESTIMATE_DROP / 2, f"{error:+6.1f} ms", color=MUTED,
                 fontsize=NOTE_FONT_SIZE, va="center", fontfamily="monospace")
+    ax.text(text_x, HEADER_RISE, "Error", color=MUTED, fontsize=NOTE_FONT_SIZE, va="center")
     ax.set_yticks(-np.arange(len(cams)) - ESTIMATE_DROP / 2, cams, fontfamily="monospace")
-    ax.spines["left"].set_visible(False)
-    ax.set_xlabel("true time  (s)")
-    _finish(fig, plt, "Step 4: each camera's scanned window in true time",
-            "Solid: shifted by the injected offset (t - s).  Dashed, just below: shifted by the Step 4 estimate.  "
-            "Right: estimate - truth (ms); the spans differ by that much.",
-            figure_path)
+    ax.grid(axis="y", visible=False)
+    ax.set_xlabel("True Time  (s)")
+    _finish(fig, plt, "Scanned Window per Camera in True Time", figure_path,
+            [_key_line("True Placement", MUTED), _key_line("Estimated Placement", TRACE)])
 
+
+
+
+
+
+#========================================#
+# REPLAY
+#========================================#
+
+def _draw_replay(axes: np.ndarray, history: ReplayHistory, injected: dict) -> list:
+    """Each camera's error (frames) at every estimate, full range above, within +/- REPLAY_ZOOM below -> legend keys."""
+    errors = replay_errors(history, injected)                                       # (E, C) frames
+    axes[1].axhspan(-HALF_FRAME, HALF_FRAME, color=MUTED, alpha=HALF_FRAME_ALPHA, linewidth=0)
+    for ax in axes:
+        ax.axhline(0.0, color=MUTED, linewidth=TRUTH_WIDTH)
+
+    # The reference is exact by definition, so only the others are drawn, each in its own colour
+    keys = []
+    for column, cam in list(enumerate(history.cams))[1:]:
+        line_style = camera_style(column - 1)
+        for ax in axes:
+            ax.plot(history.times, errors[:, column], linewidth=TRACE_WIDTH, marker="o",
+                    markersize=REPLAY_MARKER_SIZE, **line_style)
+        keys.append(_key_line(cam, line_style["color"], line_style["linestyle"], "o"))
+    axes[1].set_ylim(-REPLAY_ZOOM, REPLAY_ZOOM)
+    axes[0].set_title("Full Range")
+    axes[1].set_title(f"Within +/- {REPLAY_ZOOM:g} Frames")
+    for ax in axes:
+        ax.set_ylabel("Error  (Frames)")
+    axes[1].set_xlabel("Replay Time  (s Since the Window Start)")
+    return keys + [_key_patch("+/- Half a Frame", MUTED, HALF_FRAME_ALPHA)]
+
+
+class LiveReplayFigure:
+    """A window that redraws the replay's camera errors after every estimate (interactive matplotlib).
+
+    NOTE: it only draws in update, so between estimates (the replay's work) it does not respond.
+    """
+
+    def __init__(self):
+        """Open the window, empty until the first update."""
+        self._plt = style()
+        self._plt.ion()
+        self._fig, self._axes = self._plt.subplots(2, 1, sharex=True, figsize=(REPLAY_WIDTH, REPLAY_HEIGHT))
+        self._plt.pause(LIVE_PAUSE)
+
+    def update(self, history: ReplayHistory, injected: dict) -> None:
+        """Redraw with every estimate so far, and let the window draw."""
+        for ax in self._axes:
+            ax.clear()
+        for legend in list(self._fig.legends):
+            legend.remove()
+        _bottom_legend(self._fig, _draw_replay(self._axes, history, injected))
+        self._fig.suptitle(f"Offset Error Over Replay Time, {history.times[-1]:.0f} s of Video",
+                           x=TEXT_LEFT, ha="left")
+        self._plt.pause(LIVE_PAUSE)
+
+    def keep_open(self) -> None:
+        """Leave interactive mode and block until the window is closed."""
+        self._plt.ioff()
+        self._plt.show()
+
+
+def plot_replay(history: ReplayHistory, injected: dict, figure_path: str) -> None:
+    """The convergence figure: each camera's error (frames) at every estimate, full and zoomed."""
+    plt = style()
+    fig, axes = plt.subplots(2, 1, sharex=True, figsize=(REPLAY_WIDTH, REPLAY_HEIGHT))
+    _finish(fig, plt, "Offset Error Over Replay Time", figure_path, _draw_replay(axes, history, injected))
+
+
+
+
+#----------# REPEATED RUNS #----------#
+
+def _draw_runs(ax: Axes, histories: list[ReplayHistory], seeds: list[int], values: list[np.ndarray]) -> list:
+    """One line per run (values per estimate against replay time), each in its own colour -> legend keys."""
+    keys = []
+    for run, (history, seed, run_values) in enumerate(zip(histories, seeds, values)):
+        line_style = camera_style(run)
+        ax.plot(history.times, run_values, linewidth=TRACE_WIDTH, marker="o", markersize=REPLAY_MARKER_SIZE,
+                **line_style)
+        keys.append(_key_line(f"Seed {seed}", line_style["color"], line_style["linestyle"], "o"))
+    ax.set_xlabel("Replay Time  (s Since the Window Start)")
+    return keys
+
+
+def plot_run_errors(histories: list[ReplayHistory], injected: list[dict], seeds: list[int], figure_path: str) -> None:
+    """Each run's worst camera error (frames, log scale) at every estimate, against replay time."""
+    plt = style()
+    fig, ax = plt.subplots(figsize=(RUNS_WIDTH, RUNS_HEIGHT))
+    worst = [np.where(np.isfinite(errors), errors, np.nan)                          # unsolved: not drawn
+             for errors in (worst_errors(history, run_injected) for history, run_injected in zip(histories, injected))]
+    keys = _draw_runs(ax, histories, seeds, worst)
+    ax.axhline(HALF_FRAME, color=MUTED, linestyle=TRUTH_DASH, linewidth=TRUTH_WIDTH)
+    ax.set_yscale("log")
+    ax.set_ylabel("Worst Error  (Frames)")
+    _finish(fig, plt, "Worst Offset Error Over Replay Time", figure_path,
+            keys + [_key_line("Half a Frame", MUTED, TRUTH_DASH)])
+
+
+def plot_run_compute(histories: list[ReplayHistory], seeds: list[int], figure_path: str) -> None:
+    """Each run's compute per estimate (s) against replay time, with the real-time budget (one chunk per update)."""
+    plt = style()
+    fig, ax = plt.subplots(figsize=(RUNS_WIDTH, RUNS_HEIGHT))
+    keys = _draw_runs(ax, histories, seeds, [history.work_seconds for history in histories])
+    ax.axhline(UPDATE_INTERVAL, color=MUTED, linestyle=TRUTH_DASH, linewidth=TRUTH_WIDTH)
+    ax.set_ylim(bottom=0)
+    ax.set_ylabel("Compute per Estimate  (s)")
+    _finish(fig, plt, "Compute per Estimate", figure_path, keys + [_key_line("Real Time", MUTED, TRUTH_DASH)])
